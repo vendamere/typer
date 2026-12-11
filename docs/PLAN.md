@@ -1,0 +1,89 @@
+# typer — Plan
+
+Milestones for building typer as described in [DESIGN.md](DESIGN.md). Each milestone ends with
+something runnable and tested.
+
+## M0 — Workspace and tooling
+
+- Create a Cargo workspace with `crates/typer-core`, `crates/typer-store`, `crates/typer-ui`,
+  `crates/typer-server` and `apps/typer-desktop`.
+- Extend `flake.nix`: add the `wasm32-unknown-unknown` target to the Rust toolchain, plus
+  `trunk`, `wasm-bindgen-cli` and `cargo-tauri`.
+- Add devshell commands: `serve` (run the server), `web` (`trunk serve`), `desktop`
+  (`cargo tauri dev`).
+
+**Verify:** `nix develop` works; `cargo check --workspace` passes; `trunk build` produces an
+empty Leptos app.
+
+## M1 — typer-core
+
+- Document model (blocks, runs, verbatim blocks and tokens).
+- Editor state machine and `InputEvent` handling: typing, paragraphs, bold/italic toggles.
+- Strikes: selection ranges, Backspace, strike commands with all four motions, span merging,
+  `count_skips_struck`, confirm threshold.
+- Layout and pagination, parameterised by column width and line height.
+- Markdown parser and serializer, including passthrough of unsupported constructs.
+
+**Verify:** unit tests for each motion and its edge cases (partial words/sentences, paragraph
+boundaries, already-struck text, repeated commands); property tests with `proptest`
+(`parse(serialize(doc)) == doc`, and files with verbatim content round-trip byte-for-byte);
+`cargo nextest run`.
+
+## M2 — typer-ui (standalone)
+
+- Render pages as read-only HTML with the carriage line, the status line (bold/italic indicators,
+  pending strike command, save state, page, word count) and a cursor styled by the current mode.
+- Hidden input with `beforeinput` mapping to `InputEvent`; `keydown` for Esc, arrows and
+  shortcuts; block paste, drag-and-drop, undo and select-all.
+- Selection strike (selection → core range).
+- Strike-command mode with status-line display and the preview/confirm step for large strikes.
+- Page flipping with ← / →.
+- Phosphor theme with the bundled font.
+- In-memory backend so the UI runs without a server.
+
+**Verify:** `trunk serve` and work through a manual checklist in the browser (typing,
+formatting, every strike path, paging, blocked shortcuts); `wasm-bindgen-test` for the
+DOM ↔ offset mapping.
+
+## M3 — typer-store and typer-server
+
+- `DocumentStore` trait, `UserId`/`DocId`, `FsStore` with atomic writes and content hashing.
+- Axum server: JSON API, static serving of the UI bundle, auth extractor returning the default
+  user.
+- `HttpBackend` in the UI: autosave (debounce + blur/hide), conflict handling with the
+  "changed elsewhere — reload" banner, and the document list.
+
+**Verify:** API tests using Axum's `oneshot`; run the server, write in the browser, open the
+file in another editor and change it, then confirm the conflict banner appears and reload works.
+
+## M4 — typer-desktop (macOS)
+
+- Tauri 2 app wrapping typer-ui, with Tauri commands backed by `FsStore`.
+- `TauriBackend` in the UI.
+- Open a document from a command-line argument or a native file picker.
+- Bundled font, so the app works offline.
+
+**Verify:** `cargo tauri dev` runs; `cargo tauri build` produces a `.app` that opens and saves a
+`.md` file.
+
+## M5 — Configuration and polish (completes v1)
+
+- `typer.toml` with the options listed in DESIGN.md §5.
+- README covering install, usage and the keyboard reference.
+
+**Verify:** each option visibly changes behaviour.
+
+## M6 — Printing (post-v1)
+
+- `@media print` stylesheet and a print-options dialog: single/double spacing, show/hide struck
+  text, paper size, line numbers, wide margins.
+
+**Verify:** print preview and PDF output look correct in the browser and in the Tauri app.
+
+## Later
+
+- Linux and Windows builds in CI.
+- Terminal (TUI) version.
+- IME support.
+- Storage connectors.
+- Multi-user authentication.
