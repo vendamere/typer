@@ -1,0 +1,17 @@
+# Project-local devshell config — https://numtide.github.io/devshell
+# Toolchain and cross-machine bits live in flake.nix; put project-specific
+# commands and env vars here so they're easy to tweak without touching Nix.
+
+[[commands]]
+package = "claude-code"
+
+# Give this project's Claude Code its own config/login instead of ~/.claude.
+# With CLAUDE_CONFIG_DIR set, the macOS Keychain entry is also namespaced
+# to this path, so the global login is never picked up.
+[[env]]
+name = "CLAUDE_CONFIG_DIR"
+eval = "$PRJ_ROOT/.claude-config"
+
+[[env]]
+name = "RUST_BACKTRACE"
+value = "1"

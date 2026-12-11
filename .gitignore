@@ -1,0 +1,12 @@
+/target
+
+# nix dev shell
+/.direnv/
+
+# local env + editor/agent state
+.env
+.claude/settings.local.json
+/.claude-config/
+
+# rustfmt backups
+**/*.rs.bk
