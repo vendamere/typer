@@ -8,8 +8,8 @@ typer is a typewriter-style writing app: text can only be appended at the end, a
 correction is a permanent strike-through. It is written entirely in Rust, with a Leptos/WASM UI
 that ships as a self-hosted web app (Axum) and a macOS desktop app (Tauri 2).
 
-M0 (workspace and tooling) is done: every crate exists as an empty skeleton. Two documents define
-the project. Read them before making changes:
+M0 (workspace and tooling) and M1 (typer-core) are done; the other crates are still skeletons.
+Two documents define the project. Read them before making changes:
 
 - `docs/DESIGN.md`: behaviour, storage format and architecture. This is the source of truth.
 - `docs/PLAN.md`: milestones M0–M6. Each one ends with a "Verify" step that must pass.
@@ -34,6 +34,10 @@ without Nix. Add new project commands there.
   and loads the UI from port 1420.
 - `just check`: `cargo clippy --all-targets --all-features`
 - `just fmt`: `cargo fmt --all`
+- `just ci`: everything CI runs: `cargo fmt --check`, clippy with `-D warnings`, nextest, and
+  `trunk build`. GitHub Actions (`.github/workflows/ci.yml`) runs it on macOS via
+  `nix develop --command just ci`; macOS because the flake only provides Tauri's system
+  dependencies there. Run it before pushing.
 - `just worktree <name>`: creates a git worktree at `../typer-<name>` and copies `.env` and
   `.claude/settings.local.json` into it
 - `cargo check --workspace` builds everything natively, including typer-ui.
@@ -56,8 +60,8 @@ The desktop app icons in `apps/typer-desktop/icons/` are generated from `icon.sv
 
 ```
 crates/typer-core     Pure logic: document model, editor state machine, motions, layout/pagination,
-                      Markdown read/write. NO I/O; must build for native and wasm32.
-crates/typer-store    DocumentStore trait + FsStore (atomic write via temp+rename, content-hash versions)
+                      native `.typer` format, Markdown import/export. NO I/O; must build for wasm32.
+crates/typer-store    DocumentStore trait + FsStore (`.typer` files, atomic write via temp+rename, content-hash versions)
 crates/typer-ui       Leptos CSR app; Backend trait with HttpBackend / TauriBackend (+ in-memory for M2)
 crates/typer-server   Axum: serves UI bundle + JSON API (/api/docs, PUT needs If-Match, 409 on conflict)
 apps/typer-desktop    Tauri 2; commands call typer-store directly
@@ -72,9 +76,16 @@ Invariants that span crates:
   acts as a keystroke sink. Every `beforeinput` is cancelled with `preventDefault` and mapped by
   `inputType`. Spans carry `data-b`/`data-off` attributes so the native selection can be mapped
   to core positions.
-- **Markdown round-trips exactly.** The parser/serializer is hand-written; do not swap in a
-  Markdown library. Unsupported block and inline constructs pass through as verbatim content,
-  byte-for-byte. Property tests (`proptest`) check `parse(serialize(doc)) == doc`.
+- **The native format is the source of truth.** Documents are stored as `.typer` files
+  (`format.rs`, DESIGN.md §4), which must round-trip every document exactly; property tests
+  check `format::parse(&format::serialize(&doc)) == Ok(doc)`. Markdown is only import/export
+  (`markdown/`) and may lose things, as listed in DESIGN.md §4. Its importer and exporter are
+  hand-written so unsupported constructs pass through byte-for-byte; do not swap in a Markdown
+  library. Run the full `typer-core` suite after changing `format.rs`, `markdown/` or `model.rs`.
+- **Canonical paragraphs.** `Paragraph` (in `model.rs`) normalizes its runs on every change:
+  whitespace never has a style of its own. The Markdown exporter relies on this to place markers
+  next to non-whitespace. It also tries several marker encodings and keeps the first that
+  imports back exactly (`markdown/inline.rs`).
 - **Multi-user seams.** Every store call takes `(UserId, DocId)`. FsStore lays files out under
   `<data>/<user>/`, and the Axum auth extractor returns `UserId("default")` for now.
 - **Positions** are `(block index, char offset)`. The `c` motion counts grapheme clusters with

@@ -13,8 +13,8 @@ Text written in typer should be intentional and thoughtful.
 
 - Fluid forward writing with no in-app editing beyond strike-through.
 - A minimal display with an 80s terminal look.
-- Documents stored as plain, simplified Markdown that other editors can open, and that typer can
-  read back in to continue writing.
+- Documents stored in a simple, exact plain-text format, with Markdown import and export for
+  working on them in other apps.
 - A self-hosted web app and a desktop app built from one codebase.
 
 ### Permanent non-goals
@@ -47,7 +47,10 @@ Planned or possible later:
 ### Typing
 
 - The cursor is always at the end of the document. Typing appends.
-- Enter starts a new paragraph.
+- Enter starts a new paragraph. Empty paragraphs are allowed, to break up sections or leave
+  space for notes when editing later.
+- Spaces typed at the start of a paragraph are kept (to indent or centre a title, for example).
+  See §4 for how both are stored.
 - Cmd/Ctrl+B and Cmd/Ctrl+I toggle bold and italic for text typed *after* the toggle. Existing
   text can never be reformatted.
 
@@ -60,22 +63,29 @@ There are three ways to strike text:
 
 1. **Mouse selection.** Select written text with the mouse and press Backspace, Delete or Enter.
    The selection is struck through; the cursor does not move. This works on earlier pages too.
-2. **Backspace with no selection.** Strikes the previous unstruck character. Holding Backspace
-   repeats.
+2. **Backspace with no selection.** Strikes the previous unstruck character, skipping
+   whitespace. Holding Backspace repeats. Like the motions below, it stops at the start of the
+   current paragraph.
 3. **Strike commands.** Press Esc, then an optional count, then a motion.
+
+**Open question: Backspace over whitespace.** Whitespace can't be struck, so Backspace skips it
+and a mistyped extra space (an accidental double tap) can't be corrected. Letting Backspace
+remove trailing whitespace may be an acceptable exception to "no deleting". Revisit once the UI
+(M2) can be tried in practice.
 
 ### Strike commands
 
-`Esc [count] motion` — the count defaults to 1. While a command is pending, the status line
-shows it (for example `STRIKE 3_`). Any key that isn't a digit or motion, or Esc again, cancels
-the command.
+`Esc [count] motion` — the count defaults to 1 (a count of 0 also means 1; counts are capped at
+9999). While a command is pending, the status line shows it (for example `STRIKE 3_`). Any key
+that isn't a digit or motion, or Esc again, cancels the command; the cancelling key is not typed.
+A mouse-selection strike still applies while a command is pending.
 
 | Motion | Strikes | Notes |
 |--------|---------|-------|
-| `c` | characters | Counted in grapheme clusters. |
+| `c` | characters | Counted in grapheme clusters, after skipping trailing whitespace. |
 | `w` | words | Whitespace-delimited; punctuation belongs to the word. A partly typed word counts as 1. |
 | `s` | sentences | Back to the previous `.`, `!` or `?` followed by whitespace, or to the paragraph start. A partly typed sentence counts as 1. |
-| `p` | paragraphs | The current paragraph, or the previous one if the current one is empty. Whether a count is allowed is configurable. |
+| `p` | paragraphs | The current paragraph, or the previous one if the current one is empty. Verbatim blocks are skipped and not counted. Whether a count is allowed is configurable; when it isn't, a count is ignored. |
 
 Rules:
 
@@ -86,13 +96,18 @@ Rules:
 - Plain Backspace is different: it always targets the previous *unstruck* character, so holding
   it keeps moving backwards.
 - Whitespace between struck words is struck too, so adjacent strikes merge into one span
-  (`~~a b c~~`, not `~~a~~ ~~b~~ ~~c~~`).
+  (`~~a b c~~`, not `~~a~~ ~~b~~ ~~c~~`). Whitespace at the edges of a strike is never struck.
+  The same rule applies to bold and italic: whitespace has no style of its own and takes the
+  styles shared by the text on both sides.
 - Only `p` crosses paragraph breaks. Other motions stop at the start of the current paragraph,
-  which also keeps the Markdown valid.
+  which keeps each strike inside one paragraph.
+- Strikes cover whole grapheme clusters and whole verbatim tokens, and never touch verbatim
+  blocks.
 - **Large-strike safety.** The range isn't known until the motion key is pressed, so a preview
   can't be shown in advance. Strikes up to one paragraph apply immediately. A strike spanning
-  more than one paragraph is shown as a highlighted preview and needs Enter to confirm (Esc
-  cancels). The threshold is configurable (`strike.confirm_threshold`).
+  more than one paragraph is shown as a highlighted preview and needs Enter to confirm (Esc or
+  any other key cancels). The threshold is configurable (`strike.confirm_threshold`). Only
+  paragraphs where the strike covers text count; selection strikes never need confirming.
 
 ### Keyboard reference
 
@@ -127,7 +142,9 @@ Blocked: paste, drag-and-drop, undo/redo, select-all, and any other browser edit
 └────────────────────────────────────────────────────────────────────────┘
 ```
 
-- A monospace grid, 72 columns wide with about 30 lines per page (both configurable).
+- A monospace grid, 72 columns wide with about 30 lines per page (both configurable). Text
+  wraps at whitespace; wide (East Asian) characters take two columns. Line breaks inside a
+  paragraph written in another editor are kept as line breaks.
 - The line being typed (the carriage line) sits at a fixed height about two-thirds of the way
   down. Text scrolls up past it.
 - ← and → flip whole pages backward and forward. Typing snaps the view back to the current page.
@@ -147,32 +164,87 @@ The status line sits at the bottom of the screen and cannot be selected. It has 
   - `STRIKE 3_` while a strike command is pending, replaced by `ENTER to strike · ESC to cancel`
     while a large strike is waiting for confirmation.
 - **Document info (right), fades while you type** and returns after a pause: save state
-  (`saved`, `saving…`, `changed elsewhere — reload`), page number and word count. A save
-  conflict stays visible until it is resolved.
+  (`saved`, `saving…`, `changed elsewhere — reload`), page number and word count (struck words
+  and verbatim blocks are not counted). A save conflict stays visible until it is resolved.
 
 The cursor also reflects the current style: it is drawn bold and/or slanted while bold or italic
 is on, so the mode is visible where you are typing, not only in the status line.
 
 ## 4. Storage format
 
-### Markdown subset
+typer stores documents in its own plain-text format (`.typer`), which is exact for everything
+typer can express. Other formats are for exchange: Markdown is imported and exported, with the
+losses listed below. Further formats can be added later at whatever fidelity they allow.
 
-- Paragraphs separated by blank lines.
-- `**bold**`, `*italic*`, `~~strike~~` (GitHub-flavoured strikethrough).
-- Backslash escapes for literal `*`, `_`, `~` and `\`.
+### Native format (`.typer`)
 
-A small hand-written parser and serializer live in the core crate (rather than a full Markdown
-library) so that files round-trip exactly.
+```
+typer 1
+    Chapter 1
 
-### Passthrough for unsupported Markdown
+The rain had stopped by the time she *reached* the station.
+The platform was ~shining~ gleaming under the _lamps_.
+See `[the docs](https://example.com)` for more.
+>|# A heading imported from Markdown
+>|- and a list
+```
 
-Files may have been edited elsewhere and contain Markdown typer doesn't support. That content is
-preserved, never rewritten:
+- The first line is a header with the format version, `typer 1`.
+- Every following line is one block. Spaces are stored exactly as typed, and an empty line is an
+  empty paragraph.
+- In a paragraph, `*`, `_` and `~` *toggle* bold, italic and strike-through. Because they are
+  toggles rather than pairs, any combination can be written, including styles that cross
+  (`*a _b* c_`). All styles end at the end of the line.
+- `\` escapes a literal `\`, `*`, `_`, `~` or `` ` ``, and a `>` at the start of a paragraph.
+- `` `...` `` is an inline verbatim token (see below). Inside it, `` \` ``, `\\` and `\n` (a line
+  break) are escaped.
+- Lines starting with `>|` are a read-only verbatim block, holding the rest of the line as
+  Markdown source. Consecutive `>|` lines form one block.
 
-- **Block constructs** (headings, lists, block quotes, code blocks, tables) load as read-only
-  verbatim blocks, shown dimmed, and are saved back byte-for-byte.
-- **Inline constructs** (links, code spans, inline HTML) inside a paragraph become opaque
-  verbatim tokens and are saved back unchanged.
+The format is plain text, so it can be read, diffed and (carefully) edited in any text editor.
+Hand-edited files are read leniently: unclosed toggles end at the end of the line, and a
+backslash before any other character is literal.
+
+### Verbatim content
+
+Content typer can't author is kept, shown dimmed and read-only, and exported unchanged:
+
+- **Verbatim blocks**: Markdown block constructs (headings, lists, block quotes, code blocks,
+  tables, HTML blocks).
+- **Verbatim tokens**: Markdown inline constructs inside a paragraph (links, images, footnotes,
+  code spans, autolinks, inline HTML, entities, hard line breaks), and stray characters that
+  Markdown gives a meaning to but that don't form a construct, such as an unmatched `*` or the
+  underscores in `snake_case`.
+
+Verbatim content can only come from an import. Tokens are struck whole; blocks can't be struck.
+
+### Markdown import and export
+
+A small hand-written importer and exporter live in the core crate (rather than a full Markdown
+library) so that verbatim content passes through byte-for-byte.
+
+- Supported syntax: `**bold**`, `*italic*`, `~~strike~~` (GitHub-flavoured), and backslash
+  escapes. `__bold__` and `_italic_` are imported too.
+- Export writes one canonical form: `*`/`**` for emphasis, adjacent spans merged (`*a* *b*`
+  becomes `*a b*`), one blank line between blocks, `\n` line endings and a final newline. Text is
+  escaped where Markdown would misread it: always for `\`, `*`, `_`, `~`, `` ` ``, `[` and `]`;
+  for `<`, `&`, `!` and `(` only where they would start a tag, entity, image or link; and for
+  block markers (`#`, `>`, `-`, `+`, `1.`, …) at the start of a line.
+- Markdown can't store leading spaces or empty paragraphs. Export writes leading spaces as
+  no-break spaces (U+00A0) and an empty paragraph as a line holding one no-break space; import
+  turns both back. A paragraph of a single space therefore comes back empty.
+- When bold and italic cross inside a word (italic on, bold on, italic off, with no whitespace),
+  Markdown emphasis can't express it; that paragraph is exported with bold and italic made
+  uniform per word. Text and strikes are always exported exactly.
+- Import turns soft line breaks into spaces (typer wraps text itself) and drops a line break
+  made with two trailing spaces; one made with a trailing backslash is kept as a token.
+  Consecutive verbatim chunks are merged into one verbatim block.
+- Emphasis is matched with CommonMark's delimiter algorithm, but flanking only looks at
+  whitespace (not punctuation). Other renderers may show markers literally in rare cases next to
+  punctuation (for example `**"a"**b`).
+
+Exporting a document and importing it again gives back the same document, apart from these
+losses.
 
 ### Saving
 
@@ -190,8 +262,9 @@ Everything is Rust. The UI is a Leptos client-side app compiled to WebAssembly.
 
 ```
 crates/typer-core     Pure logic: document model, editor state machine, motions,
-                      layout/pagination, Markdown read/write. No I/O; builds native and wasm.
-crates/typer-store    DocumentStore trait + FsStore (native filesystem).
+                      layout/pagination, the native file format, Markdown import/export.
+                      No I/O; builds native and wasm.
+crates/typer-store    DocumentStore trait + FsStore (`.typer` files on the native filesystem).
 crates/typer-ui       Leptos app. Backend trait with HttpBackend and TauriBackend.
 crates/typer-server   Axum server: serves the typer-ui bundle and a JSON API.
 apps/typer-desktop    Tauri 2 app (macOS in v1); its commands call typer-store directly.
@@ -200,8 +273,11 @@ apps/typer-desktop    Tauri 2 app (macOS in v1); its commands call typer-store d
 ### Core model
 
 - `Document { blocks: Vec<Block> }`
-- `Block::Paragraph(Vec<Run>)` or `Block::Verbatim(String)`
-- `Run { text, bold, italic, struck }`, plus an inline verbatim token variant.
+- `Block::Paragraph(Paragraph)` or `Block::Verbatim(String)`. A `Paragraph` holds `Vec<Run>`
+  and keeps it in canonical form (merged runs, whitespace styled only by its neighbours), so
+  equal-looking paragraphs compare equal.
+- `Run { kind, text, style }`, where `kind` is `Text` or `Verbatim` (an inline verbatim token)
+  and `style` is `{ bold, italic, struck }`.
 - Positions are `(block index, char offset)`. The `c` motion counts grapheme clusters using
   `unicode-segmentation`.
 
@@ -241,8 +317,10 @@ fight.
 |--------|------|---------|
 | `GET` | `/api/docs` | List documents |
 | `POST` | `/api/docs` | Create a document |
-| `GET` | `/api/docs/{id}` | Fetch Markdown plus its version |
+| `GET` | `/api/docs/{id}` | Fetch the document (native format) plus its version |
 | `PUT` | `/api/docs/{id}` | Save; requires `If-Match: <version>`, returns `409` on conflict |
+| `POST` | `/api/docs/import` | Create a document from uploaded Markdown |
+| `GET` | `/api/docs/{id}/export.md` | Download the document as Markdown |
 
 ### Multi-user seams
 
@@ -274,7 +352,8 @@ Cheap to add now, so accounts can come later without restructuring:
 - **Later:** a terminal version (ratatui over typer-core) and mobile (Tauri 2).
 
 Opening documents: on desktop, a command-line argument or a native file picker; on the server,
-a minimal terminal-styled document list.
+a minimal terminal-styled document list. Both can import a Markdown file as a new document and
+export a document as Markdown.
 
 ## 7. Future options
 

@@ -22,11 +22,13 @@ empty Leptos app.
 - Strikes: selection ranges, Backspace, strike commands with all four motions, span merging,
   `count_skips_struck`, confirm threshold.
 - Layout and pagination, parameterised by column width and line height.
-- Markdown parser and serializer, including passthrough of unsupported constructs.
+- The native `.typer` file format (exact for every document).
+- Markdown import and export, including passthrough of unsupported constructs.
 
 **Verify:** unit tests for each motion and its edge cases (partial words/sentences, paragraph
-boundaries, already-struck text, repeated commands); property tests with `proptest`
-(`parse(serialize(doc)) == doc`, and files with verbatim content round-trip byte-for-byte);
+boundaries, already-struck text, repeated commands); property tests with `proptest` (every
+document round-trips through the native format; Markdown export then import gives back the
+document apart from the documented losses; verbatim content passes through byte-for-byte);
 `cargo nextest run`.
 
 ## M2 — typer-ui (standalone)
@@ -40,6 +42,8 @@ boundaries, already-struck text, repeated commands); property tests with `propte
 - Page flipping with ← / →.
 - Phosphor theme with the bundled font.
 - In-memory backend so the UI runs without a server.
+- Try Backspace over whitespace in practice and settle the open question in DESIGN.md §2
+  (whether Backspace may remove an accidental trailing space).
 
 **Verify:** `trunk serve` and work through a manual checklist in the browser (typing,
 formatting, every strike path, paging, blocked shortcuts); `wasm-bindgen-test` for the
@@ -50,6 +54,7 @@ DOM ↔ offset mapping.
 - `DocumentStore` trait, `UserId`/`DocId`, `FsStore` with atomic writes and content hashing.
 - Axum server: JSON API, static serving of the UI bundle, auth extractor returning the default
   user.
+- Markdown import and export endpoints.
 - `HttpBackend` in the UI: autosave (debounce + blur/hide), conflict handling with the
   "changed elsewhere — reload" banner, and the document list.
 
@@ -61,10 +66,11 @@ file in another editor and change it, then confirm the conflict banner appears a
 - Tauri 2 app wrapping typer-ui, with Tauri commands backed by `FsStore`.
 - `TauriBackend` in the UI.
 - Open a document from a command-line argument or a native file picker.
+- Import a Markdown file and export a document as Markdown via native file dialogs.
 - Bundled font, so the app works offline.
 
 **Verify:** `cargo tauri dev` runs; `cargo tauri build` produces a `.app` that opens and saves a
-`.md` file.
+`.typer` file, and imports and exports Markdown.
 
 ## M5 — Configuration and polish (completes v1)
 
