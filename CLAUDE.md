@@ -34,6 +34,10 @@ without Nix. Add new project commands there.
   and loads the UI from port 1420.
 - `just check`: `cargo clippy --all-targets --all-features`
 - `just fmt`: `cargo fmt --all`
+- `just ci`: everything CI runs: `cargo fmt --check`, clippy with `-D warnings`, nextest, and
+  `trunk build`. GitHub Actions (`.github/workflows/ci.yml`) runs it on macOS via
+  `nix develop --command just ci`; macOS because the flake only provides Tauri's system
+  dependencies there. Run it before pushing.
 - `just worktree <name>`: creates a git worktree at `../typer-<name>` and copies `.env` and
   `.claude/settings.local.json` into it
 - `cargo check --workspace` builds everything natively, including typer-ui.

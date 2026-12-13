@@ -30,6 +30,7 @@ Project commands are [just](https://just.systems) recipes; run `just` to list th
 | `just test` | Run the tests |
 | `just check` | Run clippy on all targets |
 | `just fmt` | Format all crates |
+| `just ci` | Run everything CI runs (format check, clippy with warnings as errors, tests, UI build) |
 | `just worktree <name>` | Create a git worktree at `../typer-<name>` |
 
 ### With Nix

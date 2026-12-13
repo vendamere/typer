@@ -49,3 +49,10 @@ worktree name:
     if [ -f .claude/settings.local.json ]; then cp .claude/settings.local.json "$dest/.claude/"; fi
     if [ -f .env ]; then cp .env "$dest/.env"; fi
     if command -v direnv >/dev/null; then direnv allow "$dest"; fi
+
+# Run everything CI runs: formatting, lints (warnings are errors), tests and the UI build
+ci:
+    cargo fmt --all --check
+    cargo clippy --workspace --all-targets --all-features -- -D warnings
+    cargo nextest run --workspace
+    just build-ui
