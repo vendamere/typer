@@ -8,8 +8,8 @@ typer is a typewriter-style writing app: text can only be appended at the end, a
 correction is a permanent strike-through. It is written entirely in Rust, with a Leptos/WASM UI
 that ships as a self-hosted web app (Axum) and a macOS desktop app (Tauri 2).
 
-**No code exists yet.** The repo has only the Nix dev shell and the two documents that define the
-project. Read them before making changes:
+M0 (workspace and tooling) is done: every crate exists as an empty skeleton. Two documents define
+the project. Read them before making changes:
 
 - `docs/DESIGN.md`: behaviour, storage format and architecture. This is the source of truth.
 - `docs/PLAN.md`: milestones M0–M6. Each one ends with a "Verify" step that must pass.
@@ -23,17 +23,30 @@ The toolchain comes from Nix (`flake.nix`, using rust-overlay stable with clippy
 rust-analyzer), and direnv loads it through `.envrc`. Run commands inside the dev shell
 (`nix develop`, or automatically through direnv).
 
+- `web`: `trunk serve` in `crates/typer-ui`, on http://127.0.0.1:1420
+- `serve`: `cargo run -p typer-server`, on http://127.0.0.1:3000. It serves
+  `crates/typer-ui/dist`, so run `trunk build` in `crates/typer-ui` first. `TYPER_ADDR` and
+  `TYPER_UI_DIR` override the address and the bundle directory.
+- `desktop`: `cargo tauri dev` in `apps/typer-desktop`. Tauri starts `trunk serve` itself and
+  loads the UI from port 1420.
 - `check`: `cargo clippy --all-targets --all-features`
-- `dev`: `cargo watch -x run`
 - `worktree <name>`: creates a git worktree at `../typer-<name>` and copies `.env` and
   `.claude/settings.local.json` into it
+- `cargo check --workspace` builds everything natively, including typer-ui.
 - Tests use nextest: `cargo nextest run`, or one test with `cargo nextest run -p <crate> <test_name_filter>`
 
-Two places hold dev shell configuration. `flake.nix` holds the toolchain, packages and the
-devshell commands. `devshell.toml` holds project-local env vars; it sets `CLAUDE_CONFIG_DIR` to
-`.claude-config/`, which is gitignored, and `RUST_BACKTRACE=1`. M0 still has to add the
-`wasm32-unknown-unknown` target, `trunk`, `wasm-bindgen-cli`, `cargo-tauri` and the
-`serve`/`web`/`desktop` commands to the flake.
+Two places hold dev shell configuration. `flake.nix` holds the toolchain (including the
+`wasm32-unknown-unknown` target), packages and the devshell commands. `devshell.toml` holds
+project-local env vars; it sets `CLAUDE_CONFIG_DIR` to `.claude-config/`, which is gitignored,
+and `RUST_BACKTRACE=1`.
+
+**wasm-bindgen version pin:** the `wasm-bindgen` crate is pinned with `=` in the root
+`Cargo.toml` to match `wasm-bindgen-cli_0_2_130` in `flake.nix`. Bump both together, or trunk
+fails with a schema-version mismatch.
+
+The desktop app icons in `apps/typer-desktop/icons/` are generated from `icon.svg` by
+`cargo tauri icon icon.svg`. Delete the generated `android/`, `ios/` and Windows Store
+`Square*`/`StoreLogo` files afterwards.
 
 ## Planned architecture (DESIGN.md §5)
 

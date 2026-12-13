@@ -52,7 +52,13 @@
         # rust-toolchain.toml with `pkgs.rust-bin.fromRustupToolchainFile`.
         rustToolchain = pkgs.rust-bin.stable.latest.default.override {
           extensions = [ "rust-src" "rust-analyzer" "clippy" ];
+          # typer-ui compiles to WebAssembly (Leptos CSR, built by trunk).
+          targets = [ "wasm32-unknown-unknown" ];
         };
+
+        # wasm-bindgen-cli must match the `wasm-bindgen` crate version exactly;
+        # the crate is pinned to the same version in the workspace Cargo.toml.
+        wasmBindgenCli = pkgs.wasm-bindgen-cli_0_2_130;
 
         # macOS only: give Rust a self-contained C toolchain + SDK so linking
         # and cc-rs/bindgen build scripts never depend on the Xcode Command
@@ -88,9 +94,28 @@
             '';
           }
           {
-            name = "dev";
-            help = "Rebuild and run on change (cargo watch -x run)";
-            command = "cargo watch -x run";
+            name = "serve";
+            help = "Run the typer server (serves crates/typer-ui/dist; run `trunk build` there first)";
+            command = ''
+              cd "$PRJ_ROOT"
+              cargo run -p typer-server -- "$@"
+            '';
+          }
+          {
+            name = "web";
+            help = "Serve the UI with live reload (trunk serve in crates/typer-ui)";
+            command = ''
+              cd "$PRJ_ROOT/crates/typer-ui"
+              trunk serve "$@"
+            '';
+          }
+          {
+            name = "desktop";
+            help = "Run the desktop app in dev mode (cargo tauri dev)";
+            command = ''
+              cd "$PRJ_ROOT/apps/typer-desktop"
+              cargo tauri dev "$@"
+            '';
           }
           {
             name = "check";
@@ -116,6 +141,10 @@
             pkgs.cargo-watch
             pkgs.cargo-edit
             pkgs.cargo-nextest
+            pkgs.trunk
+            wasmBindgenCli
+            pkgs.binaryen # wasm-opt, used by trunk for release builds
+            pkgs.cargo-tauri
             pkgs.gh
           ] ++ darwinPackages;
           devshell.motd = lib.mkForce motd;

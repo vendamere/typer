@@ -1,0 +1,8 @@
+[build]
+target = "index.html"
+dist = "dist"
+
+# Port 1420 is also the desktop app's devUrl (apps/typer-desktop/tauri.conf.json).
+[serve]
+addresses = ["127.0.0.1"]
+port = 1420

@@ -10,3 +10,7 @@
 
 # rustfmt backups
 **/*.rs.bk
+
+# build output
+/crates/typer-ui/dist/
+/apps/typer-desktop/gen/

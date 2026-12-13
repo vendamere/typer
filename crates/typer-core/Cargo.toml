@@ -1,0 +1,9 @@
+[package]
+name = "typer-core"
+description = "Document model, editor state machine, layout and Markdown read/write. No I/O."
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+publish.workspace = true
+
+[dependencies]

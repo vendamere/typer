@@ -1,0 +1,21 @@
+{
+  "$schema": "https://schema.tauri.app/config/2",
+  "productName": "typer",
+  "version": "0.1.0",
+  "identifier": "local.typer.desktop",
+  "build": {
+    "beforeDevCommand": { "script": "trunk serve", "cwd": "../../crates/typer-ui" },
+    "devUrl": "http://127.0.0.1:1420",
+    "beforeBuildCommand": { "script": "trunk build --release", "cwd": "../../crates/typer-ui" },
+    "frontendDist": "../../crates/typer-ui/dist"
+  },
+  "app": {
+    "windows": [{ "title": "typer", "width": 900, "height": 700 }],
+    "security": { "csp": null }
+  },
+  "bundle": {
+    "active": true,
+    "targets": ["app"],
+    "icon": ["icons/32x32.png", "icons/128x128.png", "icons/128x128@2x.png", "icons/icon.icns", "icons/icon.png"]
+  }
+}

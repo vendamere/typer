@@ -14,8 +14,9 @@ editing happens later, in another app or on paper.
 
 ## Status
 
-Early development: there is no working app yet. See [docs/PLAN.md](docs/PLAN.md) for the
-milestones and [docs/DESIGN.md](docs/DESIGN.md) for the full design.
+Early development: the workspace and tooling are in place, but the app does nothing useful
+yet. See [docs/PLAN.md](docs/PLAN.md) for the milestones and [docs/DESIGN.md](docs/DESIGN.md)
+for the full design.
 
 ## Development
 
@@ -30,7 +31,9 @@ Commands available in the dev shell:
 
 | Command | Purpose |
 |---------|---------|
+| `web` | Serve the UI with live reload at http://127.0.0.1:1420 |
+| `serve` | Run the server at http://127.0.0.1:3000 (run `trunk build` in `crates/typer-ui` first) |
+| `desktop` | Run the macOS desktop app in dev mode |
 | `check` | Run clippy on all targets |
-| `dev` | Rebuild and run on change |
 | `worktree <name>` | Create a git worktree at `../typer-<name>` |
 | `cargo nextest run` | Run tests |

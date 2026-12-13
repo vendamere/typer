@@ -1,0 +1,12 @@
+[package]
+name = "typer-ui"
+description = "The typer Leptos client-side app, compiled to WebAssembly with trunk."
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+publish.workspace = true
+
+[dependencies]
+leptos.workspace = true
+wasm-bindgen.workspace = true
+console_error_panic_hook.workspace = true

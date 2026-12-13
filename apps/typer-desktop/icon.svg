@@ -1,0 +1,7 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="1024" height="1024" viewBox="0 0 1024 1024">
+  <rect width="1024" height="1024" rx="180" fill="#0a0f0a"/>
+  <!-- a block cursor and a strike line, in phosphor green -->
+  <rect x="232" y="300" width="300" height="60" fill="#33ff66"/>
+  <rect x="352" y="300" width="60" height="420" fill="#33ff66"/>
+  <rect x="592" y="560" width="200" height="160" fill="#33ff66"/>
+</svg>
