@@ -23,22 +23,26 @@ The toolchain comes from Nix (`flake.nix`, using rust-overlay stable with clippy
 rust-analyzer), and direnv loads it through `.envrc`. Run commands inside the dev shell
 (`nix develop`, or automatically through direnv).
 
-- `web`: `trunk serve` in `crates/typer-ui`, on http://127.0.0.1:1420
-- `serve`: `cargo run -p typer-server`, on http://127.0.0.1:3000. It serves
-  `crates/typer-ui/dist`, so run `trunk build` in `crates/typer-ui` first. `TYPER_ADDR` and
-  `TYPER_UI_DIR` override the address and the bundle directory.
-- `desktop`: `cargo tauri dev` in `apps/typer-desktop`. Tauri starts `trunk serve` itself and
-  loads the UI from port 1420.
-- `check`: `cargo clippy --all-targets --all-features`
-- `worktree <name>`: creates a git worktree at `../typer-<name>` and copies `.env` and
+Project commands are recipes in the `justfile`, not devshell commands, so they also work
+without Nix. Add new project commands there.
+
+- `just web`: `trunk serve` in `crates/typer-ui`, on http://127.0.0.1:1420
+- `just serve`: runs `trunk build`, then `cargo run -p typer-server`, on http://127.0.0.1:3000.
+  The server serves `crates/typer-ui/dist`; `TYPER_ADDR` and `TYPER_UI_DIR` override the address
+  and the bundle directory.
+- `just desktop`: `cargo tauri dev` in `apps/typer-desktop`. Tauri starts `trunk serve` itself
+  and loads the UI from port 1420.
+- `just check`: `cargo clippy --all-targets --all-features`
+- `just fmt`: `cargo fmt --all`
+- `just worktree <name>`: creates a git worktree at `../typer-<name>` and copies `.env` and
   `.claude/settings.local.json` into it
 - `cargo check --workspace` builds everything natively, including typer-ui.
-- Tests use nextest: `cargo nextest run`, or one test with `cargo nextest run -p <crate> <test_name_filter>`
+- `just test` runs `cargo nextest run` and passes arguments through. For one test, use
+  `just test -p <crate> <test_name_filter>`.
 
 Two places hold dev shell configuration. `flake.nix` holds the toolchain (including the
-`wasm32-unknown-unknown` target), packages and the devshell commands. `devshell.toml` holds
-project-local env vars; it sets `CLAUDE_CONFIG_DIR` to `.claude-config/`, which is gitignored,
-and `RUST_BACKTRACE=1`.
+`wasm32-unknown-unknown` target) and packages. `devshell.toml` holds project-local env vars; it
+sets `CLAUDE_CONFIG_DIR` to `.claude-config/`, which is gitignored, and `RUST_BACKTRACE=1`.
 
 **wasm-bindgen version pin:** the `wasm-bindgen` crate is pinned with `=` in the root
 `Cargo.toml` to match `wasm-bindgen-cli_0_2_130` in `flake.nix`. Bump both together, or trunk

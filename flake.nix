@@ -80,61 +80,17 @@
           { name = "DEVELOPER_DIR"; value = "${pkgs.apple-sdk}"; }
         ];
 
-        commands = [
-          {
-            name = "worktree";
-            help = "Create a git worktree at ../${projectName}-<name> and wire up direnv/.env";
-            command = ''
-              set -euo pipefail
-              git worktree add ../${projectName}-$1
-              mkdir -p ../${projectName}-$1/.claude
-              [ -f .claude/settings.local.json ] && cp .claude/settings.local.json ../${projectName}-$1/.claude/ || true
-              [ -f .env ] && cp .env ../${projectName}-$1/.env || true
-              direnv allow ../${projectName}-$1
-            '';
-          }
-          {
-            name = "serve";
-            help = "Run the typer server (serves crates/typer-ui/dist; run `trunk build` there first)";
-            command = ''
-              cd "$PRJ_ROOT"
-              cargo run -p typer-server -- "$@"
-            '';
-          }
-          {
-            name = "web";
-            help = "Serve the UI with live reload (trunk serve in crates/typer-ui)";
-            command = ''
-              cd "$PRJ_ROOT/crates/typer-ui"
-              trunk serve "$@"
-            '';
-          }
-          {
-            name = "desktop";
-            help = "Run the desktop app in dev mode (cargo tauri dev)";
-            command = ''
-              cd "$PRJ_ROOT/apps/typer-desktop"
-              cargo tauri dev "$@"
-            '';
-          }
-          {
-            name = "check";
-            help = "Lint with clippy across all targets/features";
-            command = "cargo clippy --all-targets --all-features";
-          }
-        ];
-
         motd = ''
           {118}{bold}$(${pkgs.figlet}/bin/figlet -c -n -f larry3d "${projectName}"){reset}
-            $(type -p menu &>/dev/null && menu)
+          $(${pkgs.just}/bin/just --justfile "$PRJ_ROOT/justfile" --list --list-heading $'Project commands (just <recipe>):\n')
         '';
       in
       {
         devShells.default = pkgs.devshell.mkShell {
-          # devshell.toml holds project-local commands/env (e.g. claude-code,
+          # devshell.toml holds project-local packages/env (e.g. claude-code,
           # RUST_BACKTRACE); this flake holds the toolchain and cross-machine bits.
+          # Project commands live in ./justfile so they also work without Nix.
           imports = [ (pkgs.devshell.importTOML ./devshell.toml) ];
-          inherit commands;
           env = darwinEnv;
           packages = [
             rustToolchain
@@ -145,6 +101,7 @@
             wasmBindgenCli
             pkgs.binaryen # wasm-opt, used by trunk for release builds
             pkgs.cargo-tauri
+            pkgs.just
             pkgs.gh
           ] ++ darwinPackages;
           devshell.motd = lib.mkForce motd;

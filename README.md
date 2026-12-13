@@ -20,20 +20,36 @@ for the full design.
 
 ## Development
 
-The toolchain comes from a Nix flake. With [Nix](https://nixos.org) (flakes enabled) and
-[direnv](https://direnv.net) installed:
+Project commands are [just](https://just.systems) recipes; run `just` to list them.
+
+| Command | Purpose |
+|---------|---------|
+| `just web` | Serve the UI with live reload at http://127.0.0.1:1420 |
+| `just serve` | Build the UI, then run the server at http://127.0.0.1:3000 |
+| `just desktop` | Run the macOS desktop app in dev mode |
+| `just test` | Run the tests |
+| `just check` | Run clippy on all targets |
+| `just fmt` | Format all crates |
+| `just worktree <name>` | Create a git worktree at `../typer-<name>` |
+
+### With Nix
+
+A Nix flake provides the whole toolchain, including `just`. With [Nix](https://nixos.org)
+(flakes enabled) and [direnv](https://direnv.net) installed:
 
 ```sh
 direnv allow     # or: nix develop
 ```
 
-Commands available in the dev shell:
+### Without Nix
 
-| Command | Purpose |
-|---------|---------|
-| `web` | Serve the UI with live reload at http://127.0.0.1:1420 |
-| `serve` | Run the server at http://127.0.0.1:3000 (run `trunk build` in `crates/typer-ui` first) |
-| `desktop` | Run the macOS desktop app in dev mode |
-| `check` | Run clippy on all targets |
-| `worktree <name>` | Create a git worktree at `../typer-<name>` |
-| `cargo nextest run` | Run tests |
+Install [just](https://just.systems) and a Rust toolchain via [rustup](https://rustup.rs), then:
+
+```sh
+rustup target add wasm32-unknown-unknown
+cargo install --locked trunk tauri-cli cargo-nextest
+cargo install --locked wasm-bindgen-cli --version 0.2.130   # must match the pin in Cargo.toml
+```
+
+The desktop app also needs the [Tauri prerequisites](https://tauri.app/start/prerequisites/)
+for your platform.
