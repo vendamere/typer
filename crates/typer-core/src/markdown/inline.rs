@@ -1,0 +1,478 @@
+//! Inline parsing and serialization of a paragraph.
+//!
+//! Supported: `**bold**`, `*italic*` (also `__bold__` and `_italic_` when reading), `~~strike~~`
+//! and backslash escapes. Emphasis is matched with CommonMark's delimiter-run algorithm,
+//! simplified so that flanking only looks at whitespace.
+//!
+//! Everything else that Markdown gives a meaning to becomes a verbatim token, kept byte-for-byte:
+//! links, images, code spans, autolinks, inline HTML, entities, and stray delimiters that don't
+//! pair up. The serializer escapes typed text so it can never be read back as any of these.
+
+use crate::model::{HARD_BREAK, Paragraph, Run, RunKind, Style, push_text_char};
+
+use super::block;
+
+/// Characters that are always escaped in text.
+const ALWAYS_ESCAPED: &[char] = &['\\', '*', '_', '~', '`', '[', ']'];
+
+pub(crate) fn is_html_lead(c: char) -> bool {
+    c.is_ascii_alphabetic() || matches!(c, '/' | '!' | '?')
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Kind {
+    Bold,
+    Italic,
+    Struck,
+}
+
+impl Kind {
+    fn of(self, style: Style) -> bool {
+        match self {
+            Kind::Bold => style.bold,
+            Kind::Italic => style.italic,
+            Kind::Struck => style.struck,
+        }
+    }
+}
+
+enum Item {
+    Text(char),
+    Token(String),
+    Delim(usize),
+}
+
+/// A run of `*`, `_` or `~` characters. Closing matches use characters from the left (`lo`),
+/// opening matches from the right (`hi`); whatever is left in between is a stray token.
+struct Delim {
+    ch: char,
+    orig: usize,
+    lo: usize,
+    hi: usize,
+    can_open: bool,
+    can_close: bool,
+    active: bool,
+    closes: Vec<Kind>,
+    opens: Vec<Kind>,
+}
+
+impl Delim {
+    fn remaining(&self) -> usize {
+        self.hi - self.lo
+    }
+}
+
+pub(crate) fn parse(src: &str) -> Paragraph {
+    let chars: Vec<char> = src.chars().collect();
+    let token = |range: std::ops::Range<usize>| Item::Token(chars[range].iter().collect());
+    let mut items = Vec::new();
+    let mut delims = Vec::new();
+    let mut i = 0;
+    while i < chars.len() {
+        let c = chars[i];
+        let next = chars.get(i + 1).copied();
+        let (item, len) = match c {
+            '\\' => match next {
+                Some(d) if d.is_ascii_punctuation() => (Item::Text(d), 2),
+                Some('\n') => (Item::Token(HARD_BREAK.into()), 2),
+                _ => (token(i..i + 1), 1),
+            },
+            '`' => {
+                let k = run_len(&chars, i);
+                let end = code_span_end(&chars, i + k, k).unwrap_or(i + k);
+                (token(i..end), end - i)
+            }
+            '*' | '_' | '~' => {
+                let k = run_len(&chars, i);
+                let prev = i.checked_sub(1).map(|p| chars[p]);
+                let next = chars.get(i + k).copied();
+                let left_flanking = next.is_some_and(|n| !n.is_whitespace());
+                let right_flanking = prev.is_some_and(|p| !p.is_whitespace());
+                let (can_open, can_close) = if c == '_' {
+                    (
+                        left_flanking && !prev.is_some_and(char::is_alphanumeric),
+                        right_flanking && !next.is_some_and(char::is_alphanumeric),
+                    )
+                } else {
+                    (left_flanking, right_flanking)
+                };
+                let usable = c != '~' || k == 2;
+                delims.push(Delim {
+                    ch: c,
+                    orig: k,
+                    lo: 0,
+                    hi: k,
+                    can_open: can_open && usable,
+                    can_close: can_close && usable,
+                    active: true,
+                    closes: Vec::new(),
+                    opens: Vec::new(),
+                });
+                (Item::Delim(delims.len() - 1), k)
+            }
+            '!' if next == Some('[') => match bracket_token_end(&chars, i + 1) {
+                Some(end) => (token(i..end), end - i),
+                None => (Item::Text('!'), 1),
+            },
+            '[' => {
+                let end = bracket_token_end(&chars, i).unwrap_or(i + 1);
+                (token(i..end), end - i)
+            }
+            ']' => (token(i..i + 1), 1),
+            '<' if next.is_some_and(is_html_lead) => {
+                let end = chars[i + 1..]
+                    .iter()
+                    .position(|&c| c == '<' || c == '>')
+                    .filter(|&k| chars[i + 1 + k] == '>')
+                    .map_or(i + 1, |k| i + k + 2);
+                (token(i..end), end - i)
+            }
+            '&' => match entity_len(&chars[i..]) {
+                Some(len) => (token(i..i + len), len),
+                None => (Item::Text('&'), 1),
+            },
+            _ => (Item::Text(c), 1),
+        };
+        items.push(item);
+        i += len;
+    }
+
+    match_delimiters(&mut delims);
+
+    let mut depth = [0usize; 3];
+    let style = |depth: &[usize; 3]| Style {
+        bold: depth[Kind::Bold as usize] > 0,
+        italic: depth[Kind::Italic as usize] > 0,
+        struck: depth[Kind::Struck as usize] > 0,
+    };
+    let mut runs: Vec<Run> = Vec::new();
+    for item in items {
+        match item {
+            Item::Text(c) => {
+                // A soft line break reads as a space; typer wraps text itself.
+                let c = if c == '\n' { ' ' } else { c };
+                push_text_char(&mut runs, c, style(&depth));
+            }
+            Item::Token(text) => runs.push(Run::verbatim(text, style(&depth))),
+            Item::Delim(d) => {
+                let d = &delims[d];
+                for &kind in &d.closes {
+                    depth[kind as usize] -= 1;
+                }
+                if d.remaining() > 0 {
+                    let stray: String = std::iter::repeat_n(d.ch, d.remaining()).collect();
+                    runs.push(Run::verbatim(stray, style(&depth)));
+                }
+                for &kind in &d.opens {
+                    depth[kind as usize] += 1;
+                }
+            }
+        }
+    }
+    Paragraph::from_runs(runs)
+}
+
+/// CommonMark's "process emphasis", without the openers-bottom optimization.
+fn match_delimiters(delims: &mut [Delim]) {
+    for c in 0..delims.len() {
+        while delims[c].can_close && delims[c].remaining() > 0 {
+            let closer = &delims[c];
+            let opener = (0..c).rev().find(|&o| {
+                let o = &delims[o];
+                o.active
+                    && o.ch == closer.ch
+                    && o.can_open
+                    && o.remaining() > 0
+                    && !violates_rule_of_three(o, closer)
+            });
+            let Some(o) = opener else { break };
+            let used =
+                if closer.ch == '~' || (delims[o].remaining() >= 2 && closer.remaining() >= 2) {
+                    2
+                } else {
+                    1
+                };
+            let kind = match (closer.ch, used) {
+                ('~', _) => Kind::Struck,
+                (_, 2) => Kind::Bold,
+                _ => Kind::Italic,
+            };
+            delims[o].hi -= used;
+            delims[o].opens.push(kind);
+            delims[c].lo += used;
+            delims[c].closes.push(kind);
+            for between in &mut delims[o + 1..c] {
+                between.active = false;
+            }
+        }
+    }
+}
+
+/// If either delimiter run can both open and close, the sum of their lengths must not be a
+/// multiple of 3 unless both are.
+fn violates_rule_of_three(opener: &Delim, closer: &Delim) -> bool {
+    (opener.can_close || closer.can_open)
+        && (opener.orig + closer.orig).is_multiple_of(3)
+        && !(opener.orig.is_multiple_of(3) && closer.orig.is_multiple_of(3))
+}
+
+fn run_len(chars: &[char], i: usize) -> usize {
+    chars[i..].iter().take_while(|&&c| c == chars[i]).count()
+}
+
+/// Finds the end of a code span whose opening backtick run (of length `k`) ends at `from`.
+fn code_span_end(chars: &[char], from: usize, k: usize) -> Option<usize> {
+    let mut j = from;
+    while j < chars.len() {
+        if chars[j] == '`' {
+            let n = run_len(chars, j);
+            if n == k {
+                return Some(j + n);
+            }
+            j += n;
+        } else {
+            j += 1;
+        }
+    }
+    None
+}
+
+/// Index of the bracket that closes the one at `open`, honouring nesting and escapes.
+fn matching(chars: &[char], open: usize, (l, r): (char, char)) -> Option<usize> {
+    let mut depth = 0;
+    let mut j = open;
+    while j < chars.len() {
+        match chars[j] {
+            '\\' => j += 1,
+            c if c == l => depth += 1,
+            c if c == r => {
+                depth -= 1;
+                if depth == 0 {
+                    return Some(j);
+                }
+            }
+            _ => {}
+        }
+        j += 1;
+    }
+    None
+}
+
+/// End of a bracket token starting at `open` (`[...]`, optionally followed by `(...)` or
+/// `[...]`): links, images, reference links, footnotes.
+fn bracket_token_end(chars: &[char], open: usize) -> Option<usize> {
+    let close = matching(chars, open, ('[', ']'))?;
+    let tail = match chars.get(close + 1) {
+        Some('(') => matching(chars, close + 1, ('(', ')')),
+        Some('[') => matching(chars, close + 1, ('[', ']')),
+        _ => None,
+    };
+    Some(tail.unwrap_or(close) + 1)
+}
+
+/// Length of an HTML entity or numeric character reference at the start of `chars`.
+fn entity_len(chars: &[char]) -> Option<usize> {
+    let body = |start: usize, max: usize, ok: fn(&char) -> bool| {
+        let n = chars[start..]
+            .iter()
+            .take(max + 1)
+            .take_while(|c| ok(c))
+            .count();
+        (n >= 1 && n <= max && chars.get(start + n) == Some(&';')).then_some(start + n + 1)
+    };
+    match chars.get(1..3) {
+        Some(['#', 'x' | 'X']) => body(3, 6, char::is_ascii_hexdigit),
+        Some(['#', _]) => body(2, 7, char::is_ascii_digit),
+        Some([c, _]) if c.is_ascii_alphabetic() => body(1, 32, char::is_ascii_alphanumeric),
+        _ => None,
+    }
+}
+
+/// How style markers are written. Some combinations of overlapping spans are ambiguous with one
+/// encoding but not another (`*a**b*****c**` reads back wrongly, `_a**b**_**c**` doesn't), so the
+/// serializer tries several and keeps the first that round-trips.
+struct Encoding {
+    bold: &'static str,
+    italic: &'static str,
+    /// The order in which kinds that start at the same place are opened.
+    order: [Kind; 3],
+}
+
+impl Encoding {
+    fn marker(&self, kind: Kind) -> &'static str {
+        match kind {
+            Kind::Bold => self.bold,
+            Kind::Italic => self.italic,
+            Kind::Struck => "~~",
+        }
+    }
+}
+
+fn encodings() -> impl Iterator<Item = Encoding> {
+    use Kind::{Bold as B, Italic as I, Struck as S};
+    let markers = [("**", "*"), ("**", "_"), ("__", "*"), ("__", "_")];
+    let orders = [
+        [S, B, I],
+        [S, I, B],
+        [B, S, I],
+        [B, I, S],
+        [I, S, B],
+        [I, B, S],
+    ];
+    markers.into_iter().flat_map(move |(bold, italic)| {
+        orders.into_iter().map(move |order| Encoding {
+            bold,
+            italic,
+            order,
+        })
+    })
+}
+
+pub(crate) fn serialize(paragraph: &Paragraph) -> String {
+    if let Some(out) = serialize_exactly(paragraph) {
+        return out;
+    }
+    // Bold and italic that cross inside a word (italic on, bold on, italic off, all without
+    // whitespace) can't always be written as Markdown emphasis. Make bold and italic uniform
+    // within each word; boundaries then fall at whitespace, which always works. Text and
+    // strikes stay exact.
+    let uniform = paragraph.with_uniform_word_styles();
+    serialize_exactly(&uniform).unwrap_or_else(|| render(&uniform, &encodings().next().unwrap()))
+}
+
+/// Tries each encoding, returning the first whose output reads back as `paragraph`.
+fn serialize_exactly(paragraph: &Paragraph) -> Option<String> {
+    encodings()
+        .map(|encoding| render(paragraph, &encoding))
+        .find(|out| parse(out) == *paragraph)
+}
+
+fn render(paragraph: &Paragraph, encoding: &Encoding) -> String {
+    let mut out = String::new();
+    // Byte offsets of text characters that need escaping only in some contexts.
+    let mut contextual = Vec::new();
+    let mut open: Vec<Kind> = Vec::new();
+    for run in paragraph.runs() {
+        let style = run.style;
+        // Whitespace never has a style of its own (see `model`), so markers that open here can
+        // go after the run's leading whitespace, where they are followed by non-whitespace.
+        let (lead, rest) = match run.kind {
+            RunKind::Verbatim if run.text == HARD_BREAK => (run.text.as_str(), ""),
+            RunKind::Verbatim => ("", run.text.as_str()),
+            RunKind::Text => run
+                .text
+                .split_at(run.text.len() - run.text.trim_start().len()),
+        };
+        let mut reopen = Vec::new();
+        if let Some(k) = open.iter().position(|kind| !kind.of(style)) {
+            reopen = open[k + 1..]
+                .iter()
+                .copied()
+                .filter(|kind| kind.of(style))
+                .collect();
+            for kind in open.drain(k..).rev() {
+                out.push_str(encoding.marker(kind));
+            }
+        }
+        out.push_str(lead);
+        for kind in reopen {
+            out.push_str(encoding.marker(kind));
+            open.push(kind);
+        }
+        for kind in encoding.order {
+            if kind.of(style) && !open.contains(&kind) {
+                out.push_str(encoding.marker(kind));
+                open.push(kind);
+            }
+        }
+        match run.kind {
+            RunKind::Verbatim => out.push_str(rest),
+            RunKind::Text => {
+                for c in rest.chars() {
+                    if ALWAYS_ESCAPED.contains(&c) {
+                        out.push('\\');
+                    } else if matches!(c, '<' | '&' | '!' | '(') {
+                        contextual.push(out.len());
+                    }
+                    out.push(c);
+                }
+            }
+        }
+    }
+    for kind in open.into_iter().rev() {
+        out.push_str(encoding.marker(kind));
+    }
+
+    // Right to left, so earlier offsets stay valid.
+    for &pos in contextual.iter().rev() {
+        let rest = &out[pos..];
+        let tail = || rest.chars().collect::<Vec<_>>();
+        let escape = match rest.as_bytes()[0] {
+            b'<' => rest[1..].starts_with(is_html_lead),
+            b'&' => entity_len(&tail()).is_some(),
+            b'!' => rest[1..].starts_with('[') && bracket_token_end(&tail(), 1).is_some(),
+            // After an unescaped `]`, a `(` would join a link.
+            b'(' => out[..pos].strip_suffix(']').is_some_and(|before| {
+                (before.len() - before.trim_end_matches('\\').len()) % 2 == 0
+            }),
+            _ => false,
+        };
+        if escape {
+            out.insert(pos, '\\');
+        }
+    }
+
+    escape_block_starts(&mut out);
+    out
+}
+
+/// Escapes the start of each line that would otherwise be read as a block construct (a
+/// heading, list item, quote, ...). Lines after the first only exist in paragraphs read from
+/// files with soft line breaks.
+fn escape_block_starts(out: &mut String) {
+    let mut inserts = Vec::new();
+    let mut line_start = 0;
+    for line in out.split('\n') {
+        if block::is_block_line(line) {
+            let (_, s) = block::split_indent(line);
+            let indent = line.len() - s.len();
+            let digits = s.bytes().take_while(u8::is_ascii_digit).count();
+            if digits > 0 && matches!(s.as_bytes().get(digits), Some(b'.' | b')')) {
+                inserts.push(line_start + indent + digits);
+            } else if s.starts_with(|c: char| c.is_ascii_punctuation()) {
+                inserts.push(line_start + indent);
+            }
+        }
+        line_start += line.len() + 1;
+    }
+    for pos in inserts.into_iter().rev() {
+        out.insert(pos, '\\');
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn entities() {
+        let len = |s: &str| entity_len(&s.chars().collect::<Vec<_>>());
+        assert_eq!(len("&amp; x"), Some(5));
+        assert_eq!(len("&#42;"), Some(5));
+        assert_eq!(len("&#x2A;"), Some(6));
+        assert_eq!(len("&#;"), None);
+        assert_eq!(len("& amp;"), None);
+        assert_eq!(len("&amp"), None);
+        assert_eq!(len("&"), None);
+    }
+
+    #[test]
+    fn bracket_tokens() {
+        let end = |s: &str| bracket_token_end(&s.chars().collect::<Vec<_>>(), 0);
+        assert_eq!(end("[a](b) c"), Some(6));
+        assert_eq!(end("[a [b]](c(d)) e"), Some(13));
+        assert_eq!(end("[a][ref] x"), Some(8));
+        assert_eq!(end("[a] (b)"), Some(3));
+        assert_eq!(end("[a\\]"), None);
+    }
+}

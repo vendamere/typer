@@ -27,3 +27,7 @@ tower-http = { version = "0.6", features = ["fs"] }
 
 tauri = { version = "2", features = [] }
 tauri-build = { version = "2", features = [] }
+
+unicode-segmentation = "1"
+unicode-width = "0.2"
+proptest = "1"

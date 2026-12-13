@@ -8,8 +8,8 @@ editing happens later, in another app or on paper.
 - Strike-through with Backspace, a mouse selection, or vi-like commands (`Esc 3w` strikes the
   last three words).
 - Bold and italic for text you type next. No other formatting.
-- Documents are saved as plain Markdown (`**bold**`, `*italic*`, `~~struck~~`). Any editor can
-  open them, and typer can read them back in to continue writing.
+- Documents are saved in a simple plain-text format (`.typer`) that keeps exactly what you
+  wrote, struck text included. Markdown import and export let you continue in other apps.
 - One Rust codebase for a self-hosted web app and a macOS desktop app.
 
 ## Status
