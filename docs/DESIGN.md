@@ -209,7 +209,8 @@ backslash before any other character is literal.
 
 ### Verbatim content
 
-Content typer can't author is kept, shown dimmed and read-only, and exported unchanged:
+Content typer can't author is kept, shown dimmed and read-only, and exported unchanged (apart from
+closing a block left open, see below):
 
 - **Verbatim blocks**: Markdown block constructs (headings, lists, block quotes, code blocks,
   tables, HTML blocks).
@@ -237,8 +238,7 @@ library) so that verbatim content passes through byte-for-byte.
   turns both back. A paragraph of a single space therefore comes back empty.
 - When bold and italic cross inside a word (italic on, bold on, italic off, with no whitespace),
   Markdown emphasis can't express it; that paragraph is exported with bold and italic made
-  uniform per word. Text and strikes are always exported exactly (apart from whitespace, and
-  the known issue below).
+  uniform per word. Text and strikes are always exported exactly (apart from whitespace).
 - A stray marker that can't be written back unescaped without changing the meaning (next to an
   emphasis marker, or where soft line breaks join into what looks like a block) is ordinary text
   on import, and is exported escaped. It reads the same.
@@ -248,9 +248,11 @@ library) so that verbatim content passes through byte-for-byte.
 - Editing an import (striking part of it, typing after it) can put tokens where Markdown can't
   hold them. Export then keeps, in order of priority, text and strikes, then constructs such as
   links, then emphasis: it may drop emphasis or, as a last resort, escape a construct to text.
-- **Known issue:** an imported code fence or HTML comment that is never closed runs to the end
-  of the file. Anything typed after it is exported inside it, so imports back as verbatim, with
-  its strikes shown as `~~`. (The `.typer` file is unaffected.)
+- An imported code fence or raw HTML block (a comment, `<pre>`, …) that is never closed would
+  swallow whatever came after it. When something follows one, export adds the line that closes
+  it: the only change export makes to a verbatim block. The single empty paragraph the editor
+  adds to type into doesn't count as following and isn't exported after such a block, so an
+  untouched import is exported byte-for-byte.
 - Import reads `\r\n` and a lone `\r` as line endings, and a file holding only an empty
   paragraph as a new document.
 - Import turns soft line breaks into spaces (typer wraps text itself) and drops a line break

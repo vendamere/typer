@@ -8,6 +8,9 @@
 //! When a paragraph can't be written exactly, it settles for the first of [`FALLBACKS`] that
 //! can be. Import applies the same choice straight away, so what is imported always exports and
 //! imports again unchanged.
+//!
+//! A fence or raw HTML block that is never closed runs to the end of the file. Export closes one
+//! when something follows it, so that what was typed after it stays outside.
 
 use std::borrow::Cow;
 
@@ -104,15 +107,33 @@ pub(crate) fn export(doc: &Document) -> String {
     {
         return String::new();
     }
+    let mut blocks = &doc.blocks[..];
+    // The editor adds an empty paragraph to type into after a final verbatim block. After an
+    // unclosed one it isn't content: exporting it would close, and so change, an untouched import.
+    if let [before @ .., Block::Paragraph(last)] = blocks
+        && last.is_empty()
+        && let Some(Block::Verbatim(text)) = before.last()
+        && missing_closer(text).is_some()
+    {
+        blocks = before;
+    }
     let mut out = String::new();
-    for (i, block) in doc.blocks.iter().enumerate() {
+    for (i, block) in blocks.iter().enumerate() {
         if i > 0 {
             out.push_str("\n\n");
         }
         match block {
             Block::Paragraph(p) if p.is_empty() => out.push_str(EMPTY_PARAGRAPH),
             Block::Paragraph(p) => out.push_str(&write_paragraph(p).1),
-            Block::Verbatim(text) => out.push_str(text),
+            Block::Verbatim(text) => {
+                out.push_str(text);
+                if i + 1 < blocks.len()
+                    && let Some(closer) = missing_closer(text)
+                {
+                    out.push('\n');
+                    out.push_str(&closer);
+                }
+            }
         }
     }
     if !out.is_empty() {
@@ -236,28 +257,10 @@ fn map_indent<'a>(p: &'a Paragraph, from: &[char], to: char) -> Cow<'a, Paragrap
 /// Returns the index of the line after `lines[i]`, skipping over the rest of a fenced code
 /// block or raw HTML block that the line opens.
 fn skip_line(lines: &[&str], i: usize) -> usize {
-    let (indent, s) = split_indent(lines[i]);
-    if indent >= 4 {
-        return i + 1;
-    }
-    let close = if let Some((ch, len)) = fence_open(s) {
-        lines[i + 1..]
-            .iter()
-            .position(|line| is_fence_close(line, ch, len))
-    } else if let Some((end, opener_len)) = raw_html_block(s) {
-        if s[opener_len..].to_ascii_lowercase().contains(end) {
-            return i + 1;
-        }
-        lines[i + 1..]
-            .iter()
-            .position(|line| line.to_ascii_lowercase().contains(end))
-    } else {
-        return i + 1;
-    };
-    match close {
-        Some(k) => i + k + 2,
-        // Unclosed: runs to the end of the file, but not over trailing blank lines.
-        None => {
+    match span(lines, i) {
+        Span::Ends(next) => next,
+        // Runs to the end of the file, but not over trailing blank lines.
+        Span::Unclosed(_) => {
             lines
                 .iter()
                 .rposition(|line| !is_blank(line))
@@ -265,6 +268,56 @@ fn skip_line(lines: &[&str], i: usize) -> usize {
                 + 1
         }
     }
+}
+
+/// How far what starts on a line reaches.
+enum Span {
+    /// Up to this line index.
+    Ends(usize),
+    /// It is never closed. This line would close it.
+    Unclosed(String),
+}
+
+fn span(lines: &[&str], i: usize) -> Span {
+    let line = lines[i];
+    let (indent, s) = split_indent(line);
+    if indent >= 4 {
+        return Span::Ends(i + 1);
+    }
+    let rest = &lines[i + 1..];
+    let (close, closer) = if let Some((ch, len)) = fence_open(s) {
+        let close = rest.iter().position(|line| is_fence_close(line, ch, len));
+        // At the opener's indent, so it also closes a fence inside a list item.
+        let margin = &line[..line.len() - s.len()];
+        (close, format!("{margin}{}", ch.to_string().repeat(len)))
+    } else if let Some((end, opener_len)) = raw_html_block(s) {
+        if s[opener_len..].to_ascii_lowercase().contains(end) {
+            return Span::Ends(i + 1);
+        }
+        let close = rest
+            .iter()
+            .position(|line| line.to_ascii_lowercase().contains(end));
+        (close, end.to_owned())
+    } else {
+        return Span::Ends(i + 1);
+    };
+    match close {
+        Some(k) => Span::Ends(i + k + 2),
+        None => Span::Unclosed(closer),
+    }
+}
+
+/// The line that would close what a verbatim block leaves open, reading it as import does.
+fn missing_closer(text: &str) -> Option<String> {
+    let lines: Vec<&str> = text.split('\n').collect();
+    let mut i = 0;
+    while i < lines.len() {
+        match span(&lines, i) {
+            Span::Ends(next) => i = next,
+            Span::Unclosed(closer) => return Some(closer),
+        }
+    }
+    None
 }
 
 pub(crate) fn is_blank(line: &str) -> bool {

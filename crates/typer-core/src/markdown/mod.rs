@@ -17,6 +17,7 @@
 //!   italic made uniform per word ([`crate::Paragraph::with_uniform_word_styles`]). Tokens that
 //!   editing has put where Markdown can't hold them may lose emphasis, or become escaped text.
 //!   Non-whitespace text and strikes never change within a paragraph.
+//! - Export: a fence or raw HTML block left open is closed if anything follows it.
 //!
 //! Exporting and importing again gives back the same document, apart from those losses.
 

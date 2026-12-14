@@ -371,6 +371,71 @@ fn a_colon_typed_after_a_reference_keeps_it_a_reference() {
     );
 }
 
+#[test]
+fn an_unclosed_block_is_closed_once_something_follows_it() {
+    for (src, closer) in [
+        ("```\ncode", "```"),
+        ("````rust\ncode\n```", "````"),
+        ("~~~\ncode", "~~~"),
+        ("- item\n  ```\n  code", "  ```"),
+        ("<!-- comment", "-->"),
+        ("<PRE>\ntext", "</pre>"),
+        ("<script>\ncode", "</script>"),
+        ("<style>\ncss", "</style>"),
+        ("<textarea>\ntext", "</textarea>"),
+        ("<?php", "?>"),
+        ("<!DOCTYPE html", ">"),
+        ("<![CDATA[\ndata", "]]>"),
+        ("Intro\n\n```\ncode\n\nmore code", "```"),
+    ] {
+        let mut ed = Editor::new(import(src), StrikeConfig::default());
+        assert_eq!(
+            export(ed.document()),
+            format!("{src}\n"),
+            "untouched: {src:?}"
+        );
+
+        ed.handle(InputEvent::Text("typed words".into()));
+        ed.handle(InputEvent::StrikeWord);
+        let markdown = export(ed.document());
+        assert_eq!(markdown, format!("{src}\n{closer}\n\ntyped ~~words~~\n"));
+
+        let back = import(&markdown);
+        assert_eq!(back.blocks.last(), ed.document().blocks.last(), "{src:?}");
+        assert_eq!(export(&back), markdown, "{src:?}");
+    }
+}
+
+#[test]
+fn blank_paragraphs_typed_after_an_unclosed_block_are_outside_it() {
+    let mut ed = Editor::new(import("```\ncode"), StrikeConfig::default());
+    ed.handle(InputEvent::Enter);
+    assert_eq!(
+        export(ed.document()),
+        "```\ncode\n```\n\n\u{a0}\n\n\u{a0}\n"
+    );
+}
+
+#[test]
+fn closed_blocks_never_get_a_closer() {
+    for src in [
+        "```\ncode\n```",
+        "~~~\ncode\n~~~~",
+        "<!-- c -->",
+        "<pre>x</PRE>",
+        "- a list",
+        "    ``` indented code",
+    ] {
+        let mut ed = Editor::new(import(src), StrikeConfig::default());
+        ed.handle(InputEvent::Text("after".into()));
+        assert_eq!(
+            export(ed.document()),
+            format!("{src}\n\nafter\n"),
+            "{src:?}"
+        );
+    }
+}
+
 // ---- Property tests ----
 
 const ALPHABET: &[char] = &[
@@ -509,7 +574,6 @@ proptest! {
         bold in any::<bool>(),
     ) {
         let imported = import(&src);
-        prop_assume!(imported.blocks.iter().all(|b| b.as_paragraph().is_some()));
         let mut ed = Editor::new(imported, StrikeConfig::default());
         for (start, len) in strikes {
             let range = Range::new(Pos::new(0, start), Pos::new(0, start + len));
@@ -527,6 +591,38 @@ proptest! {
             "markdown: {:?}",
             markdown
         );
+    }
+
+    #[test]
+    fn what_is_typed_after_any_block_stays_outside_it(
+        lines in prop::collection::vec(
+            prop::sample::select(vec![
+                "```", "````", "~~~", "  ```", "```rust", "<!--", "-->", "<pre>", "</pre>",
+                "<?", "?>", "<!X", ">", "- item", "  more", "    code", "text", "",
+            ]),
+            1..7,
+        ),
+        typed in "[a *_~`<>!?:#-]{1,8}",
+        strike in any::<bool>(),
+    ) {
+        let imported = import(&lines.join("\n"));
+        prop_assume!(matches!(imported.blocks.last(), Some(Block::Verbatim(_))));
+        let mut ed = Editor::new(imported, StrikeConfig::default());
+        ed.handle(InputEvent::Text(typed));
+        if strike {
+            ed.handle(InputEvent::StrikeWord);
+        }
+        let markdown = export(ed.document());
+        let back = import(&markdown);
+        // A paragraph of only whitespace may come back as an empty one, but none is swallowed.
+        prop_assert_eq!(back.blocks.len(), ed.document().blocks.len(), "{:?}", markdown);
+        prop_assert_eq!(
+            text_and_strikes(&back),
+            text_and_strikes(ed.document()),
+            "{:?}",
+            markdown
+        );
+        prop_assert_eq!(export(&import(&markdown)), export(&back));
     }
 
     /// The same for tokens no import makes, which a hand-edited `.typer` file can hold.
