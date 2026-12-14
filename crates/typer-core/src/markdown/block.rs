@@ -3,10 +3,15 @@
 //! The file is split into chunks separated by blank lines (fenced code and raw HTML blocks may
 //! contain blank lines). A chunk becomes a verbatim block if any of its lines starts a block
 //! construct typer doesn't support; otherwise it is a paragraph.
+//!
+//! Import and export share [`write_paragraph`], which only gives output that it has read back.
+//! When a paragraph can't be written exactly, it settles for the first of [`FALLBACKS`] that
+//! can be. Import applies the same choice straight away, so what is imported always exports and
+//! imports again unchanged.
 
 use std::borrow::Cow;
 
-use crate::model::{Block, Document, Paragraph, RunKind};
+use crate::model::{Block, Document, HARD_BREAK, Paragraph, Run, RunKind, Style};
 
 use super::inline;
 
@@ -16,7 +21,7 @@ const EMPTY_PARAGRAPH: &str = "\u{a0}";
 const NBSP: char = '\u{a0}';
 
 pub(crate) fn import(src: &str) -> Document {
-    let src = src.replace("\r\n", "\n");
+    let src = src.replace("\r\n", "\n").replace('\r', "\n");
     let lines: Vec<&str> = src.split('\n').collect();
     let mut blocks: Vec<Block> = Vec::new();
     let mut i = 0;
@@ -45,8 +50,19 @@ pub(crate) fn import(src: &str) -> Document {
                 _ => blocks.push(Block::Verbatim(text)),
             }
         } else {
-            blocks.push(Block::Paragraph(import_paragraph(chunk)));
+            let read = import_paragraph(chunk);
+            blocks.push(Block::Paragraph(if read.is_empty() {
+                read
+            } else {
+                write_paragraph(&read).0
+            }));
         }
+    }
+    // A lone empty paragraph is a new document, which exports as an empty file.
+    if let [Block::Paragraph(p)] = &blocks[..]
+        && p.is_empty()
+    {
+        blocks.clear();
     }
     Document { blocks }
 }
@@ -95,7 +111,7 @@ pub(crate) fn export(doc: &Document) -> String {
         }
         match block {
             Block::Paragraph(p) if p.is_empty() => out.push_str(EMPTY_PARAGRAPH),
-            Block::Paragraph(p) => out.push_str(&inline::serialize(&leading_spaces_to_nbsp(p))),
+            Block::Paragraph(p) => out.push_str(&write_paragraph(p).1),
             Block::Verbatim(text) => out.push_str(text),
         }
     }
@@ -105,24 +121,115 @@ pub(crate) fn export(doc: &Document) -> String {
     out
 }
 
-/// Markdown strips leading spaces (and reads four as a code block) but keeps no-break spaces,
-/// which look the same in a plain-text editor.
-fn leading_spaces_to_nbsp(p: &Paragraph) -> Cow<'_, Paragraph> {
-    if !p
-        .runs()
-        .first()
-        .is_some_and(|r| r.kind == RunKind::Text && r.text.starts_with(' '))
-    {
+/// What a paragraph may be changed to when it can't be written exactly, in order of preference.
+/// None changes its non-whitespace text or its strikes.
+const FALLBACKS: &[fn(&Paragraph) -> Paragraph] = &[
+    Paragraph::clone,
+    // A stray marker can collide with an emphasis marker, or make the line look like a block.
+    // As text it is escaped and reads the same.
+    inline::with_strays_as_text,
+    // Bold and italic that cross inside a word can't always be written as Markdown emphasis.
+    // Made uniform within each word, their boundaries fall at whitespace.
+    Paragraph::with_uniform_word_styles,
+    |p| inline::with_strays_as_text(p).with_uniform_word_styles(),
+    // Only token combinations from editing imports or files get further: keep constructs over
+    // emphasis, and text and strikes over constructs.
+    |p| without_emphasis(&inline::with_strays_as_text(p)),
+    |p| inline::with_tokens_as_text(p).with_uniform_word_styles(),
+    |p| without_emphasis(&inline::with_tokens_as_text(p)),
+    // A hard break with nothing after it, say, would end the paragraph.
+    |p| without_emphasis(&without_breaks(&inline::with_tokens_as_text(p))),
+];
+
+/// Writes a non-empty paragraph as Markdown. Returns what that reads back as, and the Markdown.
+fn write_paragraph(paragraph: &Paragraph) -> (Paragraph, String) {
+    let mut tried: Vec<Paragraph> = Vec::new();
+    for fallback in FALLBACKS {
+        let candidate = fallback(paragraph);
+        if let Some(i) = tried.iter().position(|p| *p == candidate) {
+            // Already failed. Keep the latest candidate, the plainest, last.
+            let failed = tried.remove(i);
+            tried.push(failed);
+            continue;
+        }
+        // Leading whitespace is written as no-break spaces, and read back as spaces.
+        let written = indent_to_write(&candidate);
+        let expected = indent_as_read(&written);
+        if let Some(markdown) =
+            inline::renderings(&written).find(|out| reads_back_as(out, &expected))
+        {
+            return (expected.into_owned(), markdown);
+        }
+        tried.push(candidate);
+    }
+    // What's left is whitespace Markdown can't hold (a paragraph of a single space, or of
+    // whitespace tokens). The plainest form has no markers to be read as text.
+    let plainest = tried.pop().unwrap_or_default();
+    let markdown = inline::renderings(&indent_to_write(&plainest))
+        .next()
+        .unwrap_or_default();
+    (plainest, markdown)
+}
+
+/// Whether `markdown`, as a chunk of a file, is imported as exactly this paragraph.
+fn reads_back_as(markdown: &str, expected: &Paragraph) -> bool {
+    let lines: Vec<&str> = markdown.split('\n').collect();
+    // Indented, it could also continue a verbatim block before it.
+    !markdown.starts_with([' ', '\t'])
+        && !lines
+            .iter()
+            .any(|line| is_blank(line) || is_block_line(line))
+        && import_paragraph(&lines) == *expected
+}
+
+/// A copy with hard breaks, which are whitespace, as spaces.
+fn without_breaks(paragraph: &Paragraph) -> Paragraph {
+    Paragraph::from_runs(paragraph.runs().iter().map(|run| match run.kind {
+        RunKind::Verbatim if run.text == HARD_BREAK => Run::text(" ", run.style),
+        _ => run.clone(),
+    }))
+}
+
+fn without_emphasis(paragraph: &Paragraph) -> Paragraph {
+    Paragraph::from_runs(paragraph.runs().iter().map(|run| Run {
+        style: Style {
+            struck: run.style.struck,
+            ..Style::PLAIN
+        },
+        ..run.clone()
+    }))
+}
+
+/// An indent that starts with a space or tab as no-break spaces, to write. Markdown strips the
+/// former (and reads four as a code block) but keeps the latter, which look the same in a
+/// plain-text editor.
+fn indent_to_write(p: &Paragraph) -> Cow<'_, Paragraph> {
+    let from: &[char] = match p.runs().first().and_then(|run| run.text.chars().next()) {
+        Some(' ') => &[' ', NBSP],
+        Some('\t') => &[' ', '\t', NBSP],
+        _ => return Cow::Borrowed(p),
+    };
+    map_indent(p, from, NBSP)
+}
+
+/// How import reads back an indent as written: leading no-break spaces are spaces.
+fn indent_as_read(written: &Paragraph) -> Cow<'_, Paragraph> {
+    map_indent(written, &[NBSP], ' ')
+}
+
+/// Replaces each of the paragraph's leading chars that is one of `from` with `to`.
+fn map_indent<'a>(p: &'a Paragraph, from: &[char], to: char) -> Cow<'a, Paragraph> {
+    let Some(first) = p.runs().first().filter(|r| r.kind == RunKind::Text) else {
+        return Cow::Borrowed(p);
+    };
+    let rest = first.text.trim_start_matches(from);
+    let lead = &first.text[..first.text.len() - rest.len()];
+    if lead.chars().all(|c| c == to) {
         return Cow::Borrowed(p);
     }
+    let indent: String = lead.chars().map(|_| to).collect();
     let mut runs = p.runs().to_vec();
-    if let Some(first) = runs.first_mut()
-        && first.kind == RunKind::Text
-    {
-        let rest = first.text.trim_start_matches(' ');
-        let indent = first.text.len() - rest.len();
-        first.text = format!("{}{rest}", NBSP.to_string().repeat(indent));
-    }
+    runs[0].text = format!("{indent}{rest}");
     Cow::Owned(Paragraph::from_runs(runs))
 }
 
@@ -245,7 +352,7 @@ fn is_html_start(s: &str) -> bool {
     chars.next() == Some('<') && chars.next().is_some_and(inline::is_html_lead)
 }
 
-fn is_link_ref_def(s: &str) -> bool {
+pub(crate) fn is_link_ref_def(s: &str) -> bool {
     s.starts_with('[') && s.find("]:").is_some_and(|k| k > 1)
 }
 

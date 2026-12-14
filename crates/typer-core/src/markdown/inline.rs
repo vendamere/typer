@@ -7,6 +7,10 @@
 //! Everything else that Markdown gives a meaning to becomes a verbatim token, kept byte-for-byte:
 //! links, images, code spans, autolinks, inline HTML, entities, and stray delimiters that don't
 //! pair up. The serializer escapes typed text so it can never be read back as any of these.
+//! Whether an encoding really reads back as intended is checked in [`super::block`], which
+//! picks among them.
+
+use std::ops;
 
 use crate::model::{HARD_BREAK, Paragraph, Run, RunKind, Style, push_text_char};
 
@@ -38,7 +42,11 @@ impl Kind {
 
 enum Item {
     Text(char),
+    /// A construct: a link, code span, tag, entity or hard break.
     Token(String),
+    /// A character Markdown gives a meaning to that doesn't form a construct here. (Stray
+    /// delimiters are only known after matching, so they are `Delim`s.)
+    Stray(String),
     Delim(usize),
 }
 
@@ -62,9 +70,10 @@ impl Delim {
     }
 }
 
-pub(crate) fn parse(src: &str) -> Paragraph {
-    let chars: Vec<char> = src.chars().collect();
-    let token = |range: std::ops::Range<usize>| Item::Token(chars[range].iter().collect());
+/// Splits `chars` into items, each with the range of chars it was read from.
+fn lex(chars: &[char]) -> (Vec<(Item, ops::Range<usize>)>, Vec<Delim>) {
+    let token = |range: ops::Range<usize>| Item::Token(chars[range].iter().collect());
+    let stray = |range: ops::Range<usize>| Item::Stray(chars[range].iter().collect());
     let mut items = Vec::new();
     let mut delims = Vec::new();
     let mut i = 0;
@@ -75,15 +84,17 @@ pub(crate) fn parse(src: &str) -> Paragraph {
             '\\' => match next {
                 Some(d) if d.is_ascii_punctuation() => (Item::Text(d), 2),
                 Some('\n') => (Item::Token(HARD_BREAK.into()), 2),
-                _ => (token(i..i + 1), 1),
+                _ => (stray(i..i + 1), 1),
             },
             '`' => {
-                let k = run_len(&chars, i);
-                let end = code_span_end(&chars, i + k, k).unwrap_or(i + k);
-                (token(i..end), end - i)
+                let k = run_len(chars, i);
+                match code_span_end(chars, i + k, k) {
+                    Some(end) => (token(i..end), end - i),
+                    None => (stray(i..i + k), k),
+                }
             }
             '*' | '_' | '~' => {
-                let k = run_len(&chars, i);
+                let k = run_len(chars, i);
                 let prev = i.checked_sub(1).map(|p| chars[p]);
                 let next = chars.get(i + k).copied();
                 let left_flanking = next.is_some_and(|n| !n.is_whitespace());
@@ -110,22 +121,24 @@ pub(crate) fn parse(src: &str) -> Paragraph {
                 });
                 (Item::Delim(delims.len() - 1), k)
             }
-            '!' if next == Some('[') => match bracket_token_end(&chars, i + 1) {
+            '!' if next == Some('[') => match bracket_token_end(chars, i + 1) {
                 Some(end) => (token(i..end), end - i),
                 None => (Item::Text('!'), 1),
             },
-            '[' => {
-                let end = bracket_token_end(&chars, i).unwrap_or(i + 1);
-                (token(i..end), end - i)
-            }
-            ']' => (token(i..i + 1), 1),
+            '[' => match bracket_token_end(chars, i) {
+                Some(end) => (token(i..end), end - i),
+                None => (stray(i..i + 1), 1),
+            },
+            ']' => (stray(i..i + 1), 1),
             '<' if next.is_some_and(is_html_lead) => {
-                let end = chars[i + 1..]
+                let close = chars[i + 1..]
                     .iter()
                     .position(|&c| c == '<' || c == '>')
-                    .filter(|&k| chars[i + 1 + k] == '>')
-                    .map_or(i + 1, |k| i + k + 2);
-                (token(i..end), end - i)
+                    .filter(|&k| chars[i + 1 + k] == '>');
+                match close {
+                    Some(k) => (token(i..i + k + 2), k + 2),
+                    None => (stray(i..i + 1), 1),
+                }
             }
             '&' => match entity_len(&chars[i..]) {
                 Some(len) => (token(i..i + len), len),
@@ -133,10 +146,15 @@ pub(crate) fn parse(src: &str) -> Paragraph {
             },
             _ => (Item::Text(c), 1),
         };
-        items.push(item);
+        items.push((item, i..i + len));
         i += len;
     }
+    (items, delims)
+}
 
+pub(crate) fn parse(src: &str) -> Paragraph {
+    let chars: Vec<char> = src.chars().collect();
+    let (items, mut delims) = lex(&chars);
     match_delimiters(&mut delims);
 
     let mut depth = [0usize; 3];
@@ -146,14 +164,16 @@ pub(crate) fn parse(src: &str) -> Paragraph {
         struck: depth[Kind::Struck as usize] > 0,
     };
     let mut runs: Vec<Run> = Vec::new();
-    for item in items {
+    for (item, _) in items {
         match item {
             Item::Text(c) => {
                 // A soft line break reads as a space; typer wraps text itself.
                 let c = if c == '\n' { ' ' } else { c };
                 push_text_char(&mut runs, c, style(&depth));
             }
-            Item::Token(text) => runs.push(Run::verbatim(text, style(&depth))),
+            Item::Token(text) | Item::Stray(text) => {
+                runs.push(Run::verbatim(text, style(&depth)));
+            }
             Item::Delim(d) => {
                 let d = &delims[d];
                 for &kind in &d.closes {
@@ -328,23 +348,42 @@ fn encodings() -> impl Iterator<Item = Encoding> {
     })
 }
 
-pub(crate) fn serialize(paragraph: &Paragraph) -> String {
-    if let Some(out) = serialize_exactly(paragraph) {
-        return out;
-    }
-    // Bold and italic that cross inside a word (italic on, bold on, italic off, all without
-    // whitespace) can't always be written as Markdown emphasis. Make bold and italic uniform
-    // within each word; boundaries then fall at whitespace, which always works. Text and
-    // strikes stay exact.
-    let uniform = paragraph.with_uniform_word_styles();
-    serialize_exactly(&uniform).unwrap_or_else(|| render(&uniform, &encodings().next().unwrap()))
+/// Each way of writing `paragraph`, most preferred first. Not all of them read back as it.
+pub(crate) fn renderings(paragraph: &Paragraph) -> impl Iterator<Item = String> {
+    encodings().map(|encoding| render(paragraph, &encoding))
 }
 
-/// Tries each encoding, returning the first whose output reads back as `paragraph`.
-fn serialize_exactly(paragraph: &Paragraph) -> Option<String> {
-    encodings()
-        .map(|encoding| render(paragraph, &encoding))
-        .find(|out| parse(out) == *paragraph)
+/// A copy with stray markers as ordinary text (which is escaped when written); constructs stay
+/// tokens. Adjacent tokens are merged in the model, so each token is lexed again to tell them
+/// apart.
+pub(crate) fn with_strays_as_text(paragraph: &Paragraph) -> Paragraph {
+    let mut runs = Vec::new();
+    for run in paragraph.runs() {
+        if run.kind == RunKind::Text || run.text == HARD_BREAK {
+            runs.push(run.clone());
+            continue;
+        }
+        let chars: Vec<char> = run.text.chars().collect();
+        for (item, range) in lex(&chars).0 {
+            // The source, not the item: the text of an escape is only its second char.
+            let source: String = chars[range].iter().collect();
+            runs.push(match item {
+                Item::Token(_) if source != HARD_BREAK => Run::verbatim(source, run.style),
+                _ => Run::text(source.replace('\n', " "), run.style),
+            });
+        }
+    }
+    Paragraph::from_runs(runs)
+}
+
+/// A copy with every token as ordinary text.
+pub(crate) fn with_tokens_as_text(paragraph: &Paragraph) -> Paragraph {
+    Paragraph::from_runs(paragraph.runs().iter().map(|run| match run.kind {
+        RunKind::Verbatim if run.text != HARD_BREAK => {
+            Run::text(run.text.replace('\n', " "), run.style)
+        }
+        _ => run.clone(),
+    }))
 }
 
 fn render(paragraph: &Paragraph, encoding: &Encoding) -> String {
@@ -391,7 +430,7 @@ fn render(paragraph: &Paragraph, encoding: &Encoding) -> String {
                 for c in rest.chars() {
                     if ALWAYS_ESCAPED.contains(&c) {
                         out.push('\\');
-                    } else if matches!(c, '<' | '&' | '!' | '(') {
+                    } else if matches!(c, '<' | '&' | '!' | '(' | ':') {
                         contextual.push(out.len());
                     }
                     out.push(c);
@@ -415,6 +454,15 @@ fn render(paragraph: &Paragraph, encoding: &Encoding) -> String {
             b'(' => out[..pos].strip_suffix(']').is_some_and(|before| {
                 (before.len() - before.trim_end_matches('\\').len()) % 2 == 0
             }),
+            // After a `]`, a `:` can make the line a link definition. Escaping it, rather than
+            // the line's first char, leaves a token at the start of the line intact.
+            b':' => {
+                out[..pos].ends_with(']') && {
+                    let start = out[..pos].rfind('\n').map_or(0, |n| n + 1);
+                    let line = out[start..].split('\n').next().unwrap_or_default();
+                    block::is_link_ref_def(line)
+                }
+            }
             _ => false,
         };
         if escape {

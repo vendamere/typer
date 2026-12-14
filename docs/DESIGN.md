@@ -235,7 +235,22 @@ library) so that verbatim content passes through byte-for-byte.
   turns both back. A paragraph of a single space therefore comes back empty.
 - When bold and italic cross inside a word (italic on, bold on, italic off, with no whitespace),
   Markdown emphasis can't express it; that paragraph is exported with bold and italic made
-  uniform per word. Text and strikes are always exported exactly.
+  uniform per word. Text and strikes are always exported exactly (apart from whitespace, and
+  the known issue below).
+- A stray marker that can't be written back unescaped without changing the meaning (next to an
+  emphasis marker, or where soft line breaks join into what looks like a block) is ordinary text
+  on import, and is exported escaped. It reads the same.
+- Import only produces what export can write, so the losses above are applied when importing:
+  emphasis that crosses inside a word in a way export can't write is shown uniform per word
+  straight away. Importing, exporting and importing again never changes anything.
+- Editing an import (striking part of it, typing after it) can put tokens where Markdown can't
+  hold them. Export then keeps, in order of priority, text and strikes, then constructs such as
+  links, then emphasis: it may drop emphasis or, as a last resort, escape a construct to text.
+- **Known issue:** an imported code fence or HTML comment that is never closed runs to the end
+  of the file. Anything typed after it is exported inside it, so imports back as verbatim, with
+  its strikes shown as `~~`. (The `.typer` file is unaffected.)
+- Import reads `\r\n` and a lone `\r` as line endings, and a file holding only an empty
+  paragraph as a new document.
 - Import turns soft line breaks into spaces (typer wraps text itself) and drops a line break
   made with two trailing spaces; one made with a trailing backslash is kept as a token.
   Consecutive verbatim chunks are merged into one verbatim block.

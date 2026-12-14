@@ -3,7 +3,9 @@ mod common;
 use common::*;
 use proptest::prelude::*;
 use typer_core::markdown::{export, import};
-use typer_core::{Block, Document, Paragraph, Run, Style};
+use typer_core::{
+    Block, Document, Editor, InputEvent, Paragraph, Pos, Range, Run, RunKind, StrikeConfig, Style,
+};
 
 fn doc(blocks: impl IntoIterator<Item = Block>) -> Document {
     Document {
@@ -283,6 +285,92 @@ fn styled_spans_round_trip() {
     assert_eq!(import(&export(&d)), d);
 }
 
+/// Every non-whitespace char, with whether it is struck: what export must never change. A hard
+/// break is whitespace, though its source starts with a backslash.
+fn text_and_strikes(doc: &Document) -> Vec<(char, bool)> {
+    doc.blocks
+        .iter()
+        .filter_map(Block::as_paragraph)
+        .flat_map(Paragraph::runs)
+        .filter(|run| run.kind == RunKind::Text || run.text != "\\\n")
+        .flat_map(|run| {
+            let struck = run.style.struck;
+            run.text
+                .chars()
+                .filter(|c| !c.is_whitespace())
+                .map(move |c| (c, struck))
+        })
+        .collect()
+}
+
+#[test]
+fn stray_markers_that_would_collide_are_imported_as_text() {
+    // `>` and the last `a` are italic; no single choice of italic marker can be written next
+    // to a bare `*` here, so the `*` becomes text, which is exported escaped.
+    let imported = import("*>*a*_a_");
+    assert_eq!(
+        imported,
+        doc([paragraph([
+            Run::text(">", ITALIC),
+            Run::text("a*", PLAIN),
+            Run::text("a", ITALIC),
+        ])])
+    );
+    assert_eq!(import(&export(&imported)), imported);
+}
+
+#[test]
+fn markdown_that_used_to_change_on_export_is_stable() {
+    for src in [
+        // A stray marker next to an emphasis marker.
+        "*>*a*_a_",
+        "_*_*_*",
+        "**_*_*",
+        "*_\\\n*_",
+        "~~\\\n~a~~",
+        "__a_*_*",
+        "*_*a*_a_",
+        "_* *_a*_",
+        "*`a`_`_*",
+        "*`_\\\n*_",
+        // Soft line breaks joining into what reads as a block.
+        "_\n__",
+        "**\n**",
+        "[\n[]:",
+        "[]\n]:",
+        // Line endings, and a file that is only an empty paragraph.
+        "\r",
+        "a\r",
+        "\u{a0}",
+        // Indents mixing no-break spaces, spaces and tabs.
+        "\u{a0}\n\u{a0}\t",
+        "\u{a0} \u{a0}x",
+        "\u{a0}\tx",
+    ] {
+        let imported = import(src);
+        let markdown = export(&imported);
+        assert_eq!(import(&markdown), imported, "{src:?} as {markdown:?}");
+    }
+}
+
+#[test]
+fn a_lone_carriage_return_is_a_line_ending() {
+    assert_eq!(import("one\r\rtwo\r"), import("one\n\ntwo\n"));
+}
+
+#[test]
+fn a_colon_typed_after_a_reference_keeps_it_a_reference() {
+    let mut ed = Editor::new(import("[^1]"), StrikeConfig::default());
+    ed.handle(InputEvent::Text(": see above".into()));
+    let markdown = export(ed.document());
+    assert_eq!(markdown, "[^1]\\: see above\n");
+    assert_eq!(&import(&markdown), ed.document());
+    assert_eq!(
+        ed.document().paragraph(0).unwrap().runs()[0].kind,
+        RunKind::Verbatim
+    );
+}
+
 // ---- Property tests ----
 
 const ALPHABET: &[char] = &[
@@ -401,6 +489,70 @@ proptest! {
         let p = p.with_uniform_word_styles();
         let doc = Document { blocks: vec![Block::Paragraph(p)] };
         prop_assert_eq!(import(&export(&doc)), doc);
+    }
+
+    #[test]
+    fn stray_markers_and_odd_line_endings_are_stable(
+        src in "[a *_~`\\\\\\[\\]:>\n\r\u{a0}]{0,24}",
+    ) {
+        let doc = import(&src);
+        let markdown = export(&doc);
+        prop_assert_eq!(import(&markdown), doc, "markdown: {:?}", markdown);
+    }
+
+    /// Editing can put any styles next to any imported token.
+    #[test]
+    fn an_edited_import_keeps_its_text_and_strikes(
+        src in "[a *_~`\\\\\\[\\]():!&;.]{1,24}",
+        strikes in prop::collection::vec((0usize..24, 1usize..6), 0..4),
+        typed in "[a *_~`:(!.]{0,4}",
+        bold in any::<bool>(),
+    ) {
+        let imported = import(&src);
+        prop_assume!(imported.blocks.iter().all(|b| b.as_paragraph().is_some()));
+        let mut ed = Editor::new(imported, StrikeConfig::default());
+        for (start, len) in strikes {
+            let range = Range::new(Pos::new(0, start), Pos::new(0, start + len));
+            ed.handle(InputEvent::StrikeRange(range));
+        }
+        if bold {
+            ed.handle(InputEvent::ToggleBold);
+        }
+        ed.handle(InputEvent::Text(typed));
+        let markdown = export(ed.document());
+        let back = import(&markdown);
+        prop_assert_eq!(
+            text_and_strikes(&back),
+            text_and_strikes(ed.document()),
+            "markdown: {:?}",
+            markdown
+        );
+    }
+
+    /// The same for tokens no import makes, which a hand-edited `.typer` file can hold.
+    #[test]
+    fn any_tokens_keep_their_text_and_strikes(
+        parts in prop::collection::vec(
+            (any::<bool>(), "[a *_~`\\\\\\[\\]()<>:!&;#\n-]{1,5}", style()),
+            1..6,
+        ),
+    ) {
+        let p = Paragraph::from_runs(parts.into_iter().map(|(token, text, style)| {
+            // Text never holds a line break; tokens can.
+            if token {
+                Run::verbatim(text, style)
+            } else {
+                Run::text(text.replace('\n', " "), style)
+            }
+        }));
+        let doc = doc([Block::Paragraph(p)]);
+        let markdown = export(&doc);
+        prop_assert_eq!(
+            text_and_strikes(&import(&markdown)),
+            text_and_strikes(&doc),
+            "markdown: {:?}",
+            markdown
+        );
     }
 
     #[test]
