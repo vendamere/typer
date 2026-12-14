@@ -3,7 +3,8 @@
 //! A [`Paragraph`] is always kept in canonical form, which is what makes Markdown round-trip
 //! exactly:
 //!
-//! - no empty runs, and adjacent runs with the same kind and style are merged;
+//! - no empty runs, and adjacent runs with the same kind and style are merged (except hard
+//!   breaks, and tokens that merged would read as one);
 //! - whitespace never carries a style of its own. A whitespace character has a flag (bold, italic,
 //!   struck) only when the nearest non-whitespace on *both* sides has it. So styled spans never
 //!   start or end with whitespace, and whitespace between two struck words is struck, merging the
@@ -247,6 +248,8 @@ impl Paragraph {
         }
         let mut runs: Vec<Run> = Vec::new();
         let mut prev: Option<(Style, Group)> = None;
+        // Indices of the runs made of tokens (and not hard breaks).
+        let mut token_runs = Vec::new();
         for cell in cells {
             let group = match cell.kind {
                 CellKind::Text => Group::Text,
@@ -257,6 +260,9 @@ impl Paragraph {
             match runs.last_mut() {
                 Some(run) if prev.as_ref() == Some(&key) => run.text.push(cell.ch),
                 _ => {
+                    if key.1 == Group::Token {
+                        token_runs.push(runs.len());
+                    }
                     let kind = match key.1 {
                         Group::Text => RunKind::Text,
                         _ => RunKind::Verbatim,
@@ -268,6 +274,15 @@ impl Paragraph {
                     });
                     prev = Some(key);
                 }
+            }
+        }
+        // Tokens that would merge into the exact source of a hard break stay two tokens: merged,
+        // they would be read as a hard break, which is whitespace, and lose their style.
+        for &i in token_runs.iter().rev() {
+            if runs[i].text == HARD_BREAK {
+                let newline = runs[i].text.split_off(1);
+                let style = runs[i].style;
+                runs.insert(i + 1, Run::verbatim(newline, style));
             }
         }
         Paragraph { runs }

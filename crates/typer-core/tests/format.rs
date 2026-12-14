@@ -3,7 +3,7 @@ mod common;
 use common::*;
 use proptest::prelude::*;
 use typer_core::format::{self, FormatError};
-use typer_core::{Block, Document, Paragraph, Run, Style};
+use typer_core::{Block, Document, Paragraph, Run, RunKind, Style, markdown};
 
 const EXAMPLE: &str = "\
 typer 1
@@ -95,6 +95,38 @@ fn rejects_other_files() {
     );
 }
 
+#[test]
+fn tokens_that_together_look_like_a_hard_break_stay_tokens() {
+    let mut p = Paragraph::from_runs([Run::verbatim("\\", STRUCK), Run::verbatim("\n", STRUCK)]);
+    assert!(p.runs().iter().all(|r| r.kind == RunKind::Verbatim));
+    assert_eq!(p.runs().len(), 2, "merged, they would read as a hard break");
+    assert_eq!(Paragraph::from_runs(p.runs().to_vec()), p);
+    let saved = format::serialize(&Document {
+        blocks: vec![Block::Paragraph(p.clone())],
+    });
+    assert_eq!(saved, "typer 1\n~`\\\\``\\n`~\n");
+    assert_eq!(format::parse(&saved).unwrap().paragraph(0), Some(&p));
+
+    // A strike that gives two tokens the same style must not merge them either.
+    p = Paragraph::from_runs([Run::verbatim("\\", STRUCK), Run::verbatim("\n", PLAIN)]);
+    p.strike(0..2);
+    assert_eq!(p.runs().len(), 2);
+    assert!(p.runs().iter().all(|r| r.style.struck));
+}
+
+#[test]
+fn any_kind_of_line_ending_is_read() {
+    let expected = format::parse("typer 1\none\ntwo\n").unwrap();
+    for src in ["typer 1\r\none\r\ntwo\r\n", "typer 1\rone\rtwo\r"] {
+        assert_eq!(format::parse(src), Ok(expected.clone()), "{src:?}");
+    }
+    // A carriage return left at the end of a line used to be lost on the next save.
+    for src in ["typer 1\na\r\r\n", "typer 1\na\r"] {
+        let doc = format::parse(src).unwrap();
+        assert_eq!(format::parse(&format::serialize(&doc)), Ok(doc), "{src:?}");
+    }
+}
+
 // ---- Property tests ----
 
 /// Any characters except control characters, which typer never stores in text.
@@ -107,6 +139,9 @@ fn run() -> impl Strategy<Value = Run> {
         3 => (text(), style()).prop_map(|(t, s)| Run::text(t, s)),
         // Tokens may contain line breaks, backticks and backslashes.
         1 => ("[a-z `\\\\\n>|*_~]{1,8}", style()).prop_map(|(t, s)| Run::verbatim(t, s)),
+        // The two halves of a hard break, as separate tokens.
+        1 => (prop::sample::select(vec!["\\", "\n"]), style())
+            .prop_map(|(t, s)| Run::verbatim(t, s)),
     ]
 }
 
@@ -132,8 +167,15 @@ proptest! {
     }
 
     #[test]
-    fn reading_any_file_is_stable(body in "[a-z *_~`\\\\>|n\n]{0,40}") {
+    fn reading_any_file_is_stable(body in "[a-z *_~`\\\\>|n\n\r]{0,40}") {
         let doc = format::parse(&format!("typer 1\n{body}")).unwrap();
+        let saved = format::serialize(&doc);
+        prop_assert_eq!(format::parse(&saved), Ok(doc), "saved: {:?}", saved);
+    }
+
+    #[test]
+    fn anything_imported_round_trips(src in "[a *_~`\\\\\\[\\]()<>&;!\n\r\u{a0}-]{0,40}") {
+        let doc = markdown::import(&src);
         let saved = format::serialize(&doc);
         prop_assert_eq!(format::parse(&saved), Ok(doc), "saved: {:?}", saved);
     }

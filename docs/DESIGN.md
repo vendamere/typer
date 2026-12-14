@@ -190,6 +190,8 @@ See `[the docs](https://example.com)` for more.
 ```
 
 - The first line is a header with the format version, `typer 1`.
+- Lines end with `\n`. When reading, `\r\n` and a lone `\r` end a line too, so text never holds a
+  carriage return.
 - Every following line is one block. Spaces are stored exactly as typed, and an empty line is an
   empty paragraph.
 - In a paragraph, `*`, `_` and `~` *toggle* bold, italic and strike-through. Because they are

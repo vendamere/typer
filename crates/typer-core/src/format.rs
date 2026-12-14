@@ -12,7 +12,7 @@
 //! ```
 //!
 //! - The first line is the header, `typer 1`.
-//! - Every following line is one block. Spaces are stored exactly as typed; an empty line is an
+//! - Every following line is one block (`\n`, `\r\n` and `\r` all end a line). Spaces are stored exactly as typed; an empty line is an
 //!   empty paragraph.
 //! - In a paragraph, `*`, `_` and `~` toggle bold, italic and strike-through. Toggles can overlap
 //!   freely (`*a _b* c_`), and all styles end at the end of the line.
@@ -55,7 +55,9 @@ impl fmt::Display for FormatError {
 impl std::error::Error for FormatError {}
 
 pub fn parse(src: &str) -> Result<Document, FormatError> {
-    let src = src.replace("\r\n", "\n");
+    // A carriage return is always a line ending: kept as text, one at the end of a line would
+    // be taken for part of the line ending after the next save.
+    let src = src.replace("\r\n", "\n").replace('\r', "\n");
     let (header, body) = src.split_once('\n').unwrap_or((&src, ""));
     match header.strip_prefix("typer ") {
         Some("1") => {}

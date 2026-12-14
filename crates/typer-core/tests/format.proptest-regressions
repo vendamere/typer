@@ -1,0 +1,7 @@
+# Seeds for failure cases proptest has generated in the past. It is
+# automatically read and these particular cases re-run before any
+# novel cases are generated.
+#
+# It is recommended to check this file in to source control so that
+# everyone who runs the test benefits from these saved cases.
+cc d98e08dfaa3454433fc01ffa741f106fdab05ba7526e3a89cec3e58965521bff # shrinks to doc = Document { blocks: [Paragraph(Paragraph { runs: [Run { kind: Verbatim, text: "\\\n", style: Style { bold: false, italic: false, struck: true } }] })] }
