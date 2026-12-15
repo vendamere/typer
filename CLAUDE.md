@@ -5,10 +5,11 @@ This file provides guidance to Claude Code (claude.ai/code) when working with co
 ## Project status
 
 typer is a typewriter-style writing app: text can only be appended at the end, and the only
-correction is a permanent strike-through. It is written entirely in Rust, with a Leptos/WASM UI
+correction is a permanent strike-through (with two narrow exceptions, below). It is written entirely in Rust, with a Leptos/WASM UI
 that ships as a self-hosted web app (Axum) and a macOS desktop app (Tauri 2).
 
-M0 (workspace and tooling) and M1 (typer-core) are done; the other crates are still skeletons.
+M0 (workspace and tooling) and M1 (typer-core) are done. M2 (typer-ui) is implemented and is
+waiting on the rest of its manual checklist (`docs/M2-CHECKLIST.md`). typer-store, typer-server and the desktop app are still skeletons.
 Two documents define the project. Read them before making changes:
 
 - `docs/DESIGN.md`: behaviour, storage format and architecture. This is the source of truth.
@@ -26,7 +27,10 @@ rust-analyzer), and direnv loads it through `.envrc`. Run commands inside the de
 Project commands are recipes in the `justfile`, not devshell commands, so they also work
 without Nix. Add new project commands there.
 
-- `just web`: `trunk serve` in `crates/typer-ui`, on http://127.0.0.1:1420
+- `just web`: `trunk serve` in `crates/typer-ui`, on http://127.0.0.1:1420. Add `?sample` to
+  the URL for a long document with verbatim content.
+- `just test-ui`: typer-ui's DOM tests (`crates/typer-ui/tests/dom.rs`) in headless Chrome. The
+  flake provides Chrome and chromedriver as a matching pair; `just test` doesn't run these.
 - `just serve`: runs `trunk build`, then `cargo run -p typer-server`, on http://127.0.0.1:3000.
   The server serves `crates/typer-ui/dist`; `TYPER_ADDR` and `TYPER_UI_DIR` override the address
   and the bundle directory.
@@ -34,10 +38,10 @@ without Nix. Add new project commands there.
   and loads the UI from port 1420.
 - `just check`: `cargo clippy --all-targets --all-features`
 - `just fmt`: `cargo fmt --all`
-- `just ci`: everything CI runs: `cargo fmt --check`, clippy with `-D warnings`, nextest, and
-  `trunk build`. GitHub Actions (`.github/workflows/ci.yml`) runs it on macOS via
-  `nix develop --command just ci`; macOS because the flake only provides Tauri's system
-  dependencies there. Run it before pushing.
+- `just ci`: everything CI runs: `cargo fmt --check`, clippy with `-D warnings` (native, plus
+  wasm for typer-ui), nextest, `just test-ui` and `trunk build`. GitHub Actions
+  (`.github/workflows/ci.yml`) runs it on macOS via `nix develop --command just ci`; macOS
+  because the flake only provides Tauri's system dependencies there. Run it before pushing.
 - `just worktree <name>`: creates a git worktree at `../typer-<name>` and copies `.env` and
   `.claude/settings.local.json` into it
 - `cargo check --workspace` builds everything natively, including typer-ui.
@@ -73,9 +77,34 @@ Invariants that span crates:
   and renders the layout that core computes. The editor (`Mode::Typing` / `Mode::StrikeCmd`) has
   to stay testable without a UI.
 - **The document is never browser-editable.** Do not use `contenteditable`. One hidden `<input>`
-  acts as a keystroke sink. Every `beforeinput` is cancelled with `preventDefault` and mapped by
-  `inputType`. Spans carry `data-b`/`data-off` attributes so the native selection can be mapped
-  to core positions.
+  is the sink for text only: every `beforeinput` is cancelled and only `insertText` (plus the
+  accent menu's replacement, below) is used, and
+  composed text comes from `compositionend`. Spans carry `data-b`/`data-off` attributes so the
+  native selection can be mapped to core positions. Keep the input on top of the cursor
+  (`Session::caret`): the system opens the accent menu and input-method windows at its caret.
+- **Keys that don't type are handled on window `keydown`.** Don't move them to `beforeinput`:
+  WebKit doesn't send it for Enter, or for Backspace in an empty input, and the input doesn't
+  have focus while text is selected. Don't clear or refocus the input mid-composition either.
+  Test input changes in Safari as well as Chrome; the DOM tests use synthetic events and can't
+  catch these engine differences.
+- **Trailing whitespace is the only deletion.** Backspace removes one whitespace char from the
+  end of the current paragraph (`Paragraph::pop_whitespace`) or, if that paragraph is empty, the
+  break before it (`Editor::remove_break`): never verbatim content, the paragraph after a
+  verbatim block, or whitespace with anything after it. Nothing else removes anything. Don't
+  widen it.
+- **The accent menu is the only rewrite.** `InputEvent::ReplaceTyped` may turn the letter just
+  typed into an accented form of itself, once, before any other input (DESIGN.md §2). Don't
+  widen it. It needs the hidden input to hold exactly that letter (`Writer`'s `sync_sink`): in
+  an empty input the macOS menu appends the accent instead of replacing.
+- **No shortcut strikes a paragraph.** `Esc p` is the only way; don't add an alias.
+- **A key press must not cost a pass over the document.** `Editor::word_count` and
+  `Layout::update` both rely on edits only changing the end of the document (appending, or the
+  two exceptions), or restyling it. Text and the block count can both shrink: never take an
+  unchanged length to mean unchanged text, and call `Layout::update` after every single edit
+  (it can't catch up on a batch). Anything new that
+  changes a block before the current paragraph must adjust the running count, and anything that
+  replaces the document (opening, reloading) needs a new `Editor` and a full `layout()`. In the
+  UI, read each visible block once, not once per row.
 - **The native format is the source of truth.** Documents are stored as `.typer` files
   (`format.rs`, DESIGN.md §4), which must round-trip every document exactly; property tests
   check `format::parse(&format::serialize(&doc)) == Ok(doc)`. Markdown is only import/export
@@ -98,4 +127,5 @@ Invariants that span crates:
 
 Some features are permanent non-goals and must not be added, even as conveniences: deleting or
 rewriting text, moving the cursor back, undo/redo, paste or drag-and-drop, spell check, and
-formatting beyond bold and italic. DESIGN.md §1 has the full list.
+formatting beyond bold and italic. DESIGN.md §1 has the full list. The only exceptions to "no
+deleting or rewriting" are trailing whitespace and the accent menu, above.

@@ -170,6 +170,40 @@ impl Paragraph {
         units_of(&self.cells())
     }
 
+    /// Replaces the last char, keeping its style: only for the accent menu's replacement of a
+    /// letter just typed, so both chars are one-column non-whitespace and nothing needs
+    /// normalizing.
+    pub(crate) fn replace_last_char(&mut self, ch: char) {
+        if let Some(run) = self.runs.last_mut()
+            && run.kind == RunKind::Text
+        {
+            run.text.pop();
+            run.text.push(ch);
+        }
+    }
+
+    /// True if the paragraph ends in whitespace text, which Backspace takes out. A hard break
+    /// doesn't count: it is verbatim.
+    pub(crate) fn ends_in_whitespace(&self) -> bool {
+        self.runs
+            .last()
+            .filter(|run| run.kind == RunKind::Text)
+            .and_then(|run| run.text.graphemes(true).next_back())
+            .is_some_and(|last| last.chars().all(char::is_whitespace))
+    }
+
+    /// Takes out the last whitespace char of text ending in whitespace: with an empty
+    /// paragraph's break, the only thing ever removed. Returns whether there was one.
+    pub(crate) fn pop_whitespace(&mut self) -> bool {
+        if !self.ends_in_whitespace() {
+            return false;
+        }
+        let mut cells = self.cells();
+        cells.pop();
+        *self = Paragraph::from_cells(cells);
+        true
+    }
+
     /// Strikes every non-whitespace unit that overlaps `range` (char offsets). Returns whether
     /// anything changed.
     pub fn strike(&mut self, range: ops::Range<usize>) -> bool {
@@ -209,6 +243,15 @@ impl Paragraph {
             }
         }
         Paragraph::from_cells(cells)
+    }
+
+    /// Number of whitespace-separated words, not counting fully struck words.
+    pub fn word_count(&self) -> usize {
+        // The empty pieces `split` yields count as fully struck, so they are skipped.
+        self.units()
+            .split(|u| u.ws)
+            .filter(|word| !all_struck(word))
+            .count()
     }
 
     /// True if there is no unstruck non-whitespace text.
@@ -416,8 +459,7 @@ impl Document {
         self.blocks
             .iter()
             .filter_map(Block::as_paragraph)
-            // The empty pieces `split` yields count as fully struck, so they are skipped.
-            .map(|p| p.units().split(|u| u.ws).filter(|w| !all_struck(w)).count())
+            .map(Paragraph::word_count)
             .sum()
     }
 }

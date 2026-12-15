@@ -5,6 +5,10 @@
 //! a block (soft breaks from Markdown written elsewhere, or lines of a verbatim block) are kept.
 //! Widths are measured per grapheme cluster with East Asian Width rules, so wide characters
 //! take two columns.
+//!
+//! Each block wraps independently, and edits only change the very end of the document (typing,
+//! Backspace over trailing whitespace and breaks, an accent), so after each edit only the block
+//! that is last, or was, needs wrapping again ([`Layout::update`]).
 
 use unicode_segmentation::UnicodeSegmentation;
 use unicode_width::UnicodeWidthStr;
@@ -37,9 +41,78 @@ pub struct Layout {
     pub columns: usize,
     pub lines_per_page: usize,
     pub cursor: Cursor,
+    /// How many blocks are laid out.
+    blocks: usize,
+    /// The index in `lines` of the last block's first line.
+    last_block_line: usize,
+    /// The last block's text.
+    last_text: String,
 }
 
 impl Layout {
+    /// Brings the layout up to date with `doc` after one edit by an [`crate::Editor`], giving the
+    /// same result as a full [`layout`] while reading only the end of the document: the block
+    /// that was last and any added after it, or, when a break was taken out, the block that has
+    /// become last.
+    ///
+    /// Call it after every edit that changes the document. It can't catch up on several: a break
+    /// taken out, text typed and a break put back leave the count and the last block as they
+    /// were. For any other document or change, use [`layout`].
+    pub fn update(&mut self, doc: &Document) {
+        // The same text means this was a strike. The same length wouldn't: whitespace taken out
+        // and a letter typed leave the length as it was.
+        if self.blocks == doc.blocks.len()
+            && let Some(last) = doc.blocks.last()
+            && block_text(last) == self.last_text
+        {
+            return;
+        }
+        let from = self.blocks.min(doc.blocks.len()).saturating_sub(1);
+        let mut start = self.last_block_line;
+        if from + 1 < self.blocks {
+            // A break was taken out, so find where the new last block starts.
+            for (i, line) in self.lines[..start].iter().enumerate().rev() {
+                if let Line::Text { block, .. } = *line {
+                    if block < from {
+                        break;
+                    }
+                    start = i;
+                }
+            }
+        }
+        self.lines.truncate(start);
+        self.append_blocks(doc, from);
+    }
+
+    /// Lays out the blocks of `doc` from `from` on, after the lines already there.
+    fn append_blocks(&mut self, doc: &Document, from: usize) {
+        for (block, content) in doc.blocks.iter().enumerate().skip(from) {
+            // When re-wrapping, the blank line before block `from` is still there.
+            if block > 0 && block >= self.blocks {
+                self.lines.push(Line::Blank);
+            }
+            self.last_block_line = self.lines.len();
+            let text = block_text(content);
+            let mut offset = 0;
+            for hard_line in text.split('\n') {
+                for (start, end, width) in wrap(hard_line, self.columns) {
+                    self.lines.push(Line::Text {
+                        block,
+                        start: offset + start,
+                        end: offset + end,
+                    });
+                    self.cursor = Cursor {
+                        line: self.lines.len() - 1,
+                        column: width.min(self.columns),
+                    };
+                }
+                offset += hard_line.chars().count() + 1;
+            }
+            self.last_text = text;
+        }
+        self.blocks = doc.blocks.len();
+    }
+
     pub fn page_count(&self) -> usize {
         self.lines.len().div_ceil(self.lines_per_page).max(1)
     }
@@ -62,40 +135,27 @@ impl Layout {
 }
 
 /// Lays out `doc` with `columns` columns per line and `lines_per_page` lines per page (both at
-/// least 1). The cursor is at the end of the last block.
+/// least 1). The cursor is at the end of the last block. This reads the whole document; after
+/// an edit, use [`Layout::update`].
 pub fn layout(doc: &Document, columns: usize, lines_per_page: usize) -> Layout {
-    let columns = columns.max(1);
-    let mut lines = Vec::new();
-    let mut cursor = Cursor { line: 0, column: 0 };
-    for (block, content) in doc.blocks.iter().enumerate() {
-        if block > 0 {
-            lines.push(Line::Blank);
-        }
-        let text = match content {
-            Block::Paragraph(p) => p.text(),
-            Block::Verbatim(text) => text.clone(),
-        };
-        let mut offset = 0;
-        for hard_line in text.split('\n') {
-            for (start, end, width) in wrap(hard_line, columns) {
-                lines.push(Line::Text {
-                    block,
-                    start: offset + start,
-                    end: offset + end,
-                });
-                cursor = Cursor {
-                    line: lines.len() - 1,
-                    column: width.min(columns),
-                };
-            }
-            offset += hard_line.chars().count() + 1;
-        }
-    }
-    Layout {
-        lines,
-        columns,
+    let mut layout = Layout {
+        lines: Vec::new(),
+        columns: columns.max(1),
         lines_per_page: lines_per_page.max(1),
-        cursor,
+        cursor: Cursor { line: 0, column: 0 },
+        blocks: 0,
+        last_block_line: 0,
+        last_text: String::new(),
+    };
+    layout.append_blocks(doc, 0);
+    layout
+}
+
+/// A block's text, as offsets in [`Line`] count it.
+fn block_text(block: &Block) -> String {
+    match block {
+        Block::Paragraph(p) => p.text(),
+        Block::Verbatim(text) => text.clone(),
     }
 }
 

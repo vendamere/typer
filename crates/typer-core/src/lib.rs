@@ -4,6 +4,7 @@
 //! This crate does no I/O and must build for both native targets and
 //! `wasm32-unknown-unknown`.
 
+mod accent;
 pub mod editor;
 pub mod format;
 pub mod layout;
