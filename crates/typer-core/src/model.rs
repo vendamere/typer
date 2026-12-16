@@ -3,7 +3,8 @@
 //! A [`Paragraph`] is always kept in canonical form, which is what makes Markdown round-trip
 //! exactly:
 //!
-//! - no empty runs, and adjacent runs with the same kind and style are merged;
+//! - no empty runs, and adjacent runs with the same kind and style are merged (except hard
+//!   breaks, and tokens that would read as a hard break if merged);
 //! - whitespace never carries a style of its own. A whitespace character has a flag (bold, italic,
 //!   struck) only when the nearest non-whitespace on *both* sides has it. So styled spans never
 //!   start or end with whitespace, and whitespace between two struck words is struck, merging the
@@ -70,6 +71,10 @@ impl Run {
             text: text.into(),
             style,
         }
+    }
+
+    pub(crate) fn is_hard_break(&self) -> bool {
+        self.kind == RunKind::Verbatim && self.text == HARD_BREAK
     }
 }
 
@@ -154,7 +159,7 @@ impl Paragraph {
         }
         let mut cells = self.cells();
         cells.extend(text.chars().map(|ch| Cell {
-            ch,
+            ch: unix_line_ending(ch, CellKind::Text),
             style,
             kind: CellKind::Text,
         }));
@@ -247,6 +252,8 @@ impl Paragraph {
         }
         let mut runs: Vec<Run> = Vec::new();
         let mut prev: Option<(Style, Group)> = None;
+        // Indices of the runs made of tokens (and not hard breaks).
+        let mut token_runs = Vec::new();
         for cell in cells {
             let group = match cell.kind {
                 CellKind::Text => Group::Text,
@@ -257,6 +264,9 @@ impl Paragraph {
             match runs.last_mut() {
                 Some(run) if prev.as_ref() == Some(&key) => run.text.push(cell.ch),
                 _ => {
+                    if key.1 == Group::Token {
+                        token_runs.push(runs.len());
+                    }
                     let kind = match key.1 {
                         Group::Text => RunKind::Text,
                         _ => RunKind::Verbatim,
@@ -269,6 +279,21 @@ impl Paragraph {
                     prev = Some(key);
                 }
             }
+        }
+        // Tokens that would merge into the exact source of a hard break stay two tokens: merged,
+        // they would be read as a hard break, which is whitespace, and lose their style.
+        if token_runs.iter().any(|&i| runs[i].text == HARD_BREAK) {
+            let mut split = Vec::with_capacity(runs.len() + 1);
+            for (i, mut run) in runs.into_iter().enumerate() {
+                if run.text == HARD_BREAK && token_runs.binary_search(&i).is_ok() {
+                    let newline = Run::verbatim(run.text.split_off(1), run.style);
+                    split.push(run);
+                    split.push(newline);
+                } else {
+                    split.push(run);
+                }
+            }
+            runs = split;
         }
         Paragraph { runs }
     }
@@ -294,16 +319,26 @@ pub(crate) fn push_text_char(runs: &mut Vec<Run>, c: char, style: Style) {
     }
 }
 
+/// A paragraph never holds a carriage return: in text it is whitespace, and in a token's Markdown
+/// source a line ending.
+fn unix_line_ending(ch: char, kind: CellKind) -> char {
+    match (ch, kind) {
+        ('\r', CellKind::Text) => ' ',
+        ('\r', _) => '\n',
+        _ => ch,
+    }
+}
+
 fn to_cells(runs: &[Run]) -> Vec<Cell> {
     let mut cells = Vec::new();
     for (id, run) in (0u32..).zip(runs) {
         let kind = match run.kind {
             RunKind::Text => CellKind::Text,
-            RunKind::Verbatim if run.text == HARD_BREAK => CellKind::HardBreak(id),
+            RunKind::Verbatim if run.is_hard_break() => CellKind::HardBreak(id),
             RunKind::Verbatim => CellKind::Token(id),
         };
         cells.extend(run.text.chars().map(|ch| Cell {
-            ch,
+            ch: unix_line_ending(ch, kind),
             style: run.style,
             kind,
         }));

@@ -84,8 +84,13 @@ Invariants that span crates:
   library. Run the full `typer-core` suite after changing `format.rs`, `markdown/` or `model.rs`.
 - **Canonical paragraphs.** `Paragraph` (in `model.rs`) normalizes its runs on every change:
   whitespace never has a style of its own. The Markdown exporter relies on this to place markers
-  next to non-whitespace. It also tries several marker encodings and keeps the first that
-  imports back exactly (`markdown/inline.rs`).
+  next to non-whitespace. `markdown/inline.rs` renders several marker encodings, and
+  `markdown/block.rs` keeps the first that imports back exactly.
+- **Never emit Markdown that hasn't been read back.** `markdown/block.rs::write_paragraph` is the
+  only writer of paragraphs: it verifies through the block importer and otherwise steps down
+  `FALLBACKS`, none of which may change text or strikes. Import uses the same function, which is
+  what makes `import(export(import(src))) == import(src)`. Commit any `*.proptest-regressions`
+  seeds that a failing run saves.
 - **Multi-user seams.** Every store call takes `(UserId, DocId)`. FsStore lays files out under
   `<data>/<user>/`, and the Axum auth extractor returns `UserId("default")` for now.
 - **Positions** are `(block index, char offset)`. The `c` motion counts grapheme clusters with

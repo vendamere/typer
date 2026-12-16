@@ -12,8 +12,9 @@
 //! ```
 //!
 //! - The first line is the header, `typer 1`.
-//! - Every following line is one block. Spaces are stored exactly as typed; an empty line is an
-//!   empty paragraph.
+//! - Every following line is one block (`\n` or `\r\n` ends a line; any other `\r` is read as a
+//!   space in text and a line break in Markdown source). Spaces are stored exactly as typed; an
+//!   empty line is an empty paragraph.
 //! - In a paragraph, `*`, `_` and `~` toggle bold, italic and strike-through. Toggles can overlap
 //!   freely (`*a _b* c_`), and all styles end at the end of the line.
 //! - `` `...` `` is an inline verbatim token (imported Markdown typer doesn't support, such as a
@@ -41,6 +42,9 @@ pub enum FormatError {
     NotATyperFile,
     /// The file was written by a newer version of typer.
     UnsupportedVersion(String),
+    /// Its lines end with a carriage return alone (as on classic Mac OS), which typer never
+    /// writes. Read as one line, the whole document would be lost.
+    CarriageReturnLineEndings,
 }
 
 impl fmt::Display for FormatError {
@@ -48,6 +52,12 @@ impl fmt::Display for FormatError {
         match self {
             FormatError::NotATyperFile => write!(f, "not a typer file (missing `{HEADER}` header)"),
             FormatError::UnsupportedVersion(v) => write!(f, "unsupported typer file version {v}"),
+            FormatError::CarriageReturnLineEndings => {
+                write!(
+                    f,
+                    "lines end with a carriage return alone; typer files use `\\n`"
+                )
+            }
         }
     }
 }
@@ -55,9 +65,17 @@ impl fmt::Display for FormatError {
 impl std::error::Error for FormatError {}
 
 pub fn parse(src: &str) -> Result<Document, FormatError> {
+    // Only `\n` and `\r\n` end a line. Any other carriage return stays within its block (as a
+    // space in text, a line ending in Markdown source), so it can't split a line's styles or
+    // tokens, or turn the rest of a verbatim line into a paragraph.
     let src = src.replace("\r\n", "\n");
     let (header, body) = src.split_once('\n').unwrap_or((&src, ""));
+    // A carriage return can only end the header in a file with no other line endings.
+    let (header, rest_of_line) = header.split_once('\r').unwrap_or((header, ""));
     match header.strip_prefix("typer ") {
+        Some("1") if !rest_of_line.is_empty() && body.is_empty() => {
+            return Err(FormatError::CarriageReturnLineEndings);
+        }
         Some("1") => {}
         Some(version) => return Err(FormatError::UnsupportedVersion(version.to_owned())),
         None => return Err(FormatError::NotATyperFile),
@@ -68,9 +86,9 @@ pub fn parse(src: &str) -> Result<Document, FormatError> {
         match (line.strip_prefix(VERBATIM_PREFIX), blocks.last_mut()) {
             (Some(content), Some(Block::Verbatim(text))) => {
                 text.push('\n');
-                text.push_str(content);
+                text.push_str(&content.replace('\r', "\n"));
             }
-            (Some(content), _) => blocks.push(Block::Verbatim(content.to_owned())),
+            (Some(content), _) => blocks.push(Block::Verbatim(content.replace('\r', "\n"))),
             (None, _) => blocks.push(Block::Paragraph(parse_paragraph(line))),
         }
     }
