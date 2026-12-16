@@ -10,6 +10,8 @@
 //! Whether an encoding really reads back as intended is checked in [`super::block`], which
 //! picks among them.
 
+use std::ops;
+
 use crate::model::{HARD_BREAK, Paragraph, Run, RunKind, Style, push_text_char};
 
 use super::block;
@@ -70,6 +72,15 @@ impl Delim {
 
 /// Splits `chars` into items, each with the chars it was read from.
 fn lex(chars: &[char]) -> (Vec<(Item, &[char])>, Vec<Delim>) {
+    let closing = closing_brackets(chars);
+    let bracket_token_end = |chars: &[char], open: usize| {
+        let close = closing[open]?;
+        let tail = match chars.get(close + 1) {
+            Some('(' | '[') => closing[close + 1],
+            _ => None,
+        };
+        Some(tail.unwrap_or(close) + 1)
+    };
     let mut items = Vec::new();
     let mut delims = Vec::new();
     let mut i = 0;
@@ -275,6 +286,34 @@ fn matching(chars: &[char], open: usize, (l, r): (char, char)) -> Option<usize> 
     None
 }
 
+/// For each `[` and `(`, the index of the bracket that closes it (as [`matching`] finds it), in
+/// one pass. Brackets the lexer never starts at, because they are escaped, may differ.
+fn closing_brackets(chars: &[char]) -> Vec<Option<usize>> {
+    let mut closing = vec![None; chars.len()];
+    let (mut squares, mut parens) = (Vec::new(), Vec::new());
+    let mut j = 0;
+    while j < chars.len() {
+        match chars[j] {
+            '\\' => j += 1,
+            '[' => squares.push(j),
+            '(' => parens.push(j),
+            ']' => {
+                if let Some(open) = squares.pop() {
+                    closing[open] = Some(j);
+                }
+            }
+            ')' => {
+                if let Some(open) = parens.pop() {
+                    closing[open] = Some(j);
+                }
+            }
+            _ => {}
+        }
+        j += 1;
+    }
+    closing
+}
+
 /// End of a bracket token starting at `open` (`[...]`, optionally followed by `(...)` or
 /// `[...]`): links, images, reference links, footnotes.
 fn bracket_token_end(chars: &[char], open: usize) -> Option<usize> {
@@ -351,26 +390,72 @@ pub(crate) fn renderings(paragraph: &Paragraph) -> impl Iterator<Item = String> 
 }
 
 /// A copy with stray markers as ordinary text (which is escaped when written); constructs stay
-/// tokens. Adjacent tokens are merged in the model, so each token is lexed again to tell them
-/// apart.
+/// tokens.
 pub(crate) fn with_strays_as_text(paragraph: &Paragraph) -> Paragraph {
+    with_some_strays_as_text(paragraph, |_| true)
+}
+
+/// A copy with one stray marker as ordinary text: the one at char offset `at`, or else the
+/// first after it, or else the last before it. `None` if there are no strays.
+pub(crate) fn with_stray_as_text_near(paragraph: &Paragraph, at: usize) -> Option<Paragraph> {
+    let mut strays = Vec::new();
+    with_some_strays_as_text(paragraph, |range| {
+        strays.push(range);
+        false
+    });
+    let chosen = strays
+        .iter()
+        .find(|r| r.end > at)
+        .or(strays.last())?
+        .clone();
+    Some(with_some_strays_as_text(paragraph, |range| range == chosen))
+}
+
+/// A copy with the stray markers for which `convert` (given their char range) is true as
+/// ordinary text. Adjacent tokens are merged in the model, so each token is lexed again to tell
+/// them apart.
+fn with_some_strays_as_text(
+    paragraph: &Paragraph,
+    mut convert: impl FnMut(ops::Range<usize>) -> bool,
+) -> Paragraph {
     let mut runs = Vec::new();
+    let mut offset = 0;
     for run in paragraph.runs() {
         if run.kind == RunKind::Text || run.is_hard_break() {
             runs.push(run.clone());
+            offset += run.text.chars().count();
             continue;
         }
         let chars: Vec<char> = run.text.chars().collect();
+        // What stays a token is kept together, so that it reads as it did.
+        let mut kept = String::new();
         for (item, source) in lex(&chars).0 {
+            let range = offset..offset + source.len();
+            offset = range.end;
             // The source, not the item: the text of an escape is only its second char.
             let source: String = source.iter().collect();
-            runs.push(match item {
-                Item::Token if source != HARD_BREAK => Run::verbatim(source, run.style),
-                _ => Run::text(source.replace('\n', " "), run.style),
-            });
+            let construct = matches!(item, Item::Token) && source != HARD_BREAK;
+            if construct || !convert(range) {
+                kept.push_str(&source);
+            } else {
+                push_token(&mut runs, std::mem::take(&mut kept), run.style);
+                runs.push(Run::text(source.replace('\n', " "), run.style));
+            }
         }
+        push_token(&mut runs, kept, run.style);
     }
     Paragraph::from_runs(runs)
+}
+
+/// Pushes a token unless it is empty. (Split, so that it can't be taken for a hard break; the
+/// model keeps it that way.)
+fn push_token(runs: &mut Vec<Run>, text: String, style: Style) {
+    if text == HARD_BREAK {
+        runs.push(Run::verbatim("\\", style));
+        runs.push(Run::verbatim("\n", style));
+    } else if !text.is_empty() {
+        runs.push(Run::verbatim(text, style));
+    }
 }
 
 /// A copy with every token as ordinary text.
@@ -439,26 +524,38 @@ fn render(paragraph: &Paragraph, encoding: &Encoding) -> String {
         out.push_str(encoding.marker(kind));
     }
 
+    let newlines: Vec<usize> = out.match_indices('\n').map(|(i, _)| i).collect();
+    // The line start and the colon of a link definition there, for the last line looked at.
+    let mut definition: Option<(usize, Option<usize>)> = None;
     // Right to left, so earlier offsets stay valid.
     for &pos in contextual.iter().rev() {
         let rest = &out[pos..];
-        let tail = || rest.chars().collect::<Vec<_>>();
         let escape = match rest.as_bytes()[0] {
             b'<' => rest[1..].starts_with(is_html_lead),
-            b'&' => entity_len(&tail()).is_some(),
-            b'!' => rest[1..].starts_with('[') && bracket_token_end(&tail(), 1).is_some(),
+            // An entity is at most 34 chars long.
+            b'&' => entity_len(&rest.chars().take(36).collect::<Vec<_>>()).is_some(),
+            b'!' => {
+                rest[1..].starts_with('[')
+                    && bracket_token_end(&rest.chars().collect::<Vec<_>>(), 1).is_some()
+            }
             // After an unescaped `]`, a `(` would join a link.
             b'(' => out[..pos].strip_suffix(']').is_some_and(|before| {
                 (before.len() - before.trim_end_matches('\\').len()) % 2 == 0
             }),
             // After a `]`, a `:` can make the line a link definition. Escaping it, rather than
-            // the line's first char, leaves a token at the start of the line intact.
-            b':' => {
-                out[..pos].ends_with(']') && {
-                    let start = out[..pos].rfind('\n').map_or(0, |n| n + 1);
-                    let line = out[start..].split('\n').next().unwrap_or_default();
-                    block::is_link_ref_def(line)
-                }
+            // the line's first char, leaves a token at the start of the line intact. (Escapes
+            // added to the right of the colon don't change where the line's definition ends.)
+            b':' if out[..pos].ends_with(']') => {
+                let start = match newlines.partition_point(|&n| n < pos) {
+                    0 => 0,
+                    k => newlines[k - 1] + 1,
+                };
+                let colon = match definition {
+                    Some((line, colon)) if line == start => colon,
+                    _ => block::link_ref_def_colon(&out[start..]).map(|c| start + c),
+                };
+                definition = Some((start, colon));
+                colon == Some(pos)
             }
             _ => false,
         };
@@ -509,6 +606,27 @@ mod tests {
         assert_eq!(len("& amp;"), None);
         assert_eq!(len("&amp"), None);
         assert_eq!(len("&"), None);
+    }
+
+    proptest::proptest! {
+        /// The lexer's one-pass bracket matching agrees with [`matching`] at every bracket that
+        /// isn't escaped, which is wherever the lexer looks one up.
+        #[test]
+        fn closing_brackets_agree_with_matching(src in "[a\\\\\\[\\]()`<>&;!]{0,24}") {
+            let chars: Vec<char> = src.chars().collect();
+            let closing = closing_brackets(&chars);
+            for (i, &c) in chars.iter().enumerate() {
+                let backslashes = chars[..i].iter().rev().take_while(|&&c| c == '\\').count();
+                let pair = match c {
+                    '[' => ('[', ']'),
+                    '(' => ('(', ')'),
+                    _ => continue,
+                };
+                if backslashes % 2 == 0 {
+                    proptest::prop_assert_eq!(closing[i], matching(&chars, i, pair), "at {}", i);
+                }
+            }
+        }
     }
 
     #[test]

@@ -190,8 +190,9 @@ See `[the docs](https://example.com)` for more.
 ```
 
 - The first line is a header with the format version, `typer 1`.
-- Lines end with `\n`. When reading, `\r\n` and a lone `\r` end a line too, so text never holds a
-  carriage return.
+- Lines end with `\n`; when reading, `\r\n` does too. Any other carriage return stays in its
+  line, read as a space in text and as a line break in Markdown source (a token or verbatim
+  block), so a document never holds one.
 - Every following line is one block. Spaces are stored exactly as typed, and an empty line is an
   empty paragraph.
 - In a paragraph, `*`, `_` and `~` *toggle* bold, italic and strike-through. Because they are
@@ -231,28 +232,38 @@ library) so that verbatim content passes through byte-for-byte.
 - Export writes one canonical form: `*`/`**` for emphasis, adjacent spans merged (`*a* *b*`
   becomes `*a b*`), one blank line between blocks, `\n` line endings and a final newline. Text is
   escaped where Markdown would misread it: always for `\`, `*`, `_`, `~`, `` ` ``, `[` and `]`;
-  for `<`, `&`, `!` and `(` only where they would start a tag, entity, image or link; and for
-  block markers (`#`, `>`, `-`, `+`, `1.`, …) at the start of a line.
+  for `<`, `&`, `!` and `(` only where they would start a tag, entity, image or link, and `:`
+  where it would end a link definition's label; and for block markers (`#`, `>`, `-`, `+`, `1.`,
+  …) at the start of a line.
 - Markdown can't store leading spaces or empty paragraphs. Export writes leading spaces as
   no-break spaces (U+00A0) and an empty paragraph as a line holding one no-break space; import
-  turns both back. A paragraph of a single space therefore comes back empty.
+  turns both back. A paragraph of a single space (or only of hard breaks) is therefore written,
+  and imported, as an empty one.
 - When bold and italic cross inside a word (italic on, bold on, italic off, with no whitespace),
   Markdown emphasis can't express it; that paragraph is exported with bold and italic made
   uniform per word. Text and strikes are always exported exactly (apart from whitespace).
 - A stray marker that can't be written back unescaped without changing the meaning (next to an
   emphasis marker, or where soft line breaks join into what looks like a block) is ordinary text
-  on import, and is exported escaped. It reads the same.
+  on import, and is exported escaped. It reads the same. Export first tries changing only the
+  strays that collide, one at a time (up to four), before changing all of them.
 - Import only produces what export can write, so the losses above are applied when importing:
   emphasis that crosses inside a word in a way export can't write is shown uniform per word
   straight away. Importing, exporting and importing again never changes anything.
 - Editing an import (striking part of it, typing after it) can put tokens where Markdown can't
-  hold them. Export then keeps, in order of priority, text and strikes, then constructs such as
-  links, then emphasis: it may drop emphasis or, as a last resort, escape a construct to text.
+  hold them. Export then keeps text and strikes above all: it may turn a hard break into a space
+  or, as a last resort, escape constructs such as links to text (with emphasis made uniform per
+  word, which can always be written). Export only writes paragraphs it has read back. (A paragraph that no fallback could write would be written unchecked rather than lose
+  its text. None is known, and debug builds panic on one, so the property tests would find it.)
 - An imported code fence or raw HTML block (a comment, `<pre>`, …) that is never closed would
   swallow whatever came after it. When something follows one, export adds the line that closes
-  it: the only change export makes to a verbatim block. The single empty paragraph the editor
-  adds to type into doesn't count as following and isn't exported after such a block, so an
-  untouched import is exported byte-for-byte.
+  it: the only change export makes to a verbatim block. Import doesn't track containers, so this
+  is only done where the opener is certainly open: it starts a chunk (after a blank line, or at
+  the start of the block) and is indented by less than 2 columns, so it can't be inside a list
+  item or HTML block. Elsewhere (a fence inside a list item, say) the block is left as it is,
+  and what follows can still be swallowed.
+- The editor adds an empty paragraph to type into after a final verbatim block. After a block
+  left open it isn't exported, so such an untouched import is exported byte-for-byte. After any
+  other verbatim block it is: `# Title` exports with an empty paragraph after it.
 - Import reads `\r\n` and a lone `\r` as line endings, and a file holding only an empty
   paragraph as a new document.
 - Import turns soft line breaks into spaces (typer wraps text itself) and drops a line break

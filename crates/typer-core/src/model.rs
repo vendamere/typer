@@ -159,7 +159,7 @@ impl Paragraph {
         }
         let mut cells = self.cells();
         cells.extend(text.chars().map(|ch| Cell {
-            ch,
+            ch: unix_line_ending(ch, CellKind::Text),
             style,
             kind: CellKind::Text,
         }));
@@ -282,12 +282,18 @@ impl Paragraph {
         }
         // Tokens that would merge into the exact source of a hard break stay two tokens: merged,
         // they would be read as a hard break, which is whitespace, and lose their style.
-        for &i in token_runs.iter().rev() {
-            if runs[i].text == HARD_BREAK {
-                let newline = runs[i].text.split_off(1);
-                let style = runs[i].style;
-                runs.insert(i + 1, Run::verbatim(newline, style));
+        if token_runs.iter().any(|&i| runs[i].text == HARD_BREAK) {
+            let mut split = Vec::with_capacity(runs.len() + 1);
+            for (i, mut run) in runs.into_iter().enumerate() {
+                if run.text == HARD_BREAK && token_runs.binary_search(&i).is_ok() {
+                    let newline = Run::verbatim(run.text.split_off(1), run.style);
+                    split.push(run);
+                    split.push(newline);
+                } else {
+                    split.push(run);
+                }
             }
+            runs = split;
         }
         Paragraph { runs }
     }
@@ -313,6 +319,16 @@ pub(crate) fn push_text_char(runs: &mut Vec<Run>, c: char, style: Style) {
     }
 }
 
+/// A paragraph never holds a carriage return: in text it is whitespace, and in a token's Markdown
+/// source a line ending.
+fn unix_line_ending(ch: char, kind: CellKind) -> char {
+    match (ch, kind) {
+        ('\r', CellKind::Text) => ' ',
+        ('\r', _) => '\n',
+        _ => ch,
+    }
+}
+
 fn to_cells(runs: &[Run]) -> Vec<Cell> {
     let mut cells = Vec::new();
     for (id, run) in (0u32..).zip(runs) {
@@ -322,7 +338,7 @@ fn to_cells(runs: &[Run]) -> Vec<Cell> {
             RunKind::Verbatim => CellKind::Token(id),
         };
         cells.extend(run.text.chars().map(|ch| Cell {
-            ch,
+            ch: unix_line_ending(ch, kind),
             style: run.style,
             kind,
         }));

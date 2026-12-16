@@ -44,3 +44,14 @@ pub fn merge_verbatim(blocks: Vec<Block>, separator: &str) -> Vec<Block> {
     }
     merged
 }
+
+/// Fails if what started at `start` took more than a few seconds. The inputs it is used
+/// with take milliseconds in linear time, and minutes in quadratic time.
+#[allow(dead_code)] // Not every test file uses it.
+pub fn assert_within(start: std::time::Instant, what: &str) {
+    let elapsed = start.elapsed();
+    assert!(
+        elapsed < std::time::Duration::from_secs(5),
+        "{what} took {elapsed:?}"
+    );
+}

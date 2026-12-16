@@ -4,4 +4,4 @@
 #
 # It is recommended to check this file in to source control so that
 # everyone who runs the test benefits from these saved cases.
-cc d98e08dfaa3454433fc01ffa741f106fdab05ba7526e3a89cec3e58965521bff # shrinks to doc = Document { blocks: [Paragraph(Paragraph { runs: [Run { kind: Verbatim, text: "\\\n", style: Style { bold: false, italic: false, struck: true } }] })] }
+cc 634cde4c04706bc15cd0ac7b7b759397c349c94a19c9c26e688712a2761d772d # shrinks to src = "~"

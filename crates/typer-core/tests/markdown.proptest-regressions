@@ -6,3 +6,5 @@
 # everyone who runs the test benefits from these saved cases.
 cc 528f84d9dad0899ef6f949c7cbd95ef6abf6e865097fdc2f250f4809cbf18460 # shrinks to doc = Document { blocks: [Paragraph(Paragraph { runs: [Run { kind: Text, text: "a", style: Style { bold: false, italic: false, struck: false } }, Run { kind: Text, text: "é", style: Style { bold: true, italic: false, struck: false } }, Run { kind: Verbatim, text: "[a](b)", style: Style { bold: true, italic: true, struck: false } }, Run { kind: Text, text: "a", style: Style { bold: false, italic: true, struck: false } }] })] }
 cc da1181c0993e44b2e8def5047990c039b181cdb94298cba8b6457d01bea98ee3 # shrinks to src = "*>*a*_a_"
+cc 637aacd4aafb72b2101eb2a7f401c9843c5bc8e95fc8c7a64696421f85788571 # shrinks to src = "*_*&*"
+cc ccc0cc689035c6cc890fa833a8ef7c9c754f6395c72c1f2ee8a7a5e20a267df8 # shrinks to src = "_**: *~**"

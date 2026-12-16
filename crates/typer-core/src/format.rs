@@ -12,8 +12,9 @@
 //! ```
 //!
 //! - The first line is the header, `typer 1`.
-//! - Every following line is one block (`\n`, `\r\n` and `\r` all end a line). Spaces are stored
-//!   exactly as typed; an empty line is an empty paragraph.
+//! - Every following line is one block (`\n` or `\r\n` ends a line; any other `\r` is read as a
+//!   space in text and a line break in Markdown source). Spaces are stored exactly as typed; an
+//!   empty line is an empty paragraph.
 //! - In a paragraph, `*`, `_` and `~` toggle bold, italic and strike-through. Toggles can overlap
 //!   freely (`*a _b* c_`), and all styles end at the end of the line.
 //! - `` `...` `` is an inline verbatim token (imported Markdown typer doesn't support, such as a
@@ -55,9 +56,10 @@ impl fmt::Display for FormatError {
 impl std::error::Error for FormatError {}
 
 pub fn parse(src: &str) -> Result<Document, FormatError> {
-    // A carriage return is always a line ending: kept as text, one at the end of a line would
-    // be taken for part of the line ending after the next save.
-    let src = src.replace("\r\n", "\n").replace('\r', "\n");
+    // Only `\n` and `\r\n` end a line. Any other carriage return stays within its block (as a
+    // space in text, a line ending in Markdown source), so it can't split a line's styles or
+    // tokens, or turn the rest of a verbatim line into a paragraph.
+    let src = src.replace("\r\n", "\n");
     let (header, body) = src.split_once('\n').unwrap_or((&src, ""));
     match header.strip_prefix("typer ") {
         Some("1") => {}
@@ -70,9 +72,9 @@ pub fn parse(src: &str) -> Result<Document, FormatError> {
         match (line.strip_prefix(VERBATIM_PREFIX), blocks.last_mut()) {
             (Some(content), Some(Block::Verbatim(text))) => {
                 text.push('\n');
-                text.push_str(content);
+                text.push_str(&content.replace('\r', "\n"));
             }
-            (Some(content), _) => blocks.push(Block::Verbatim(content.to_owned())),
+            (Some(content), _) => blocks.push(Block::Verbatim(content.replace('\r', "\n"))),
             (None, _) => blocks.push(Block::Paragraph(parse_paragraph(line))),
         }
     }

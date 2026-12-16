@@ -115,16 +115,61 @@ fn tokens_that_together_look_like_a_hard_break_stay_tokens() {
 }
 
 #[test]
-fn any_kind_of_line_ending_is_read() {
+fn windows_line_endings_are_read() {
     let expected = format::parse("typer 1\none\ntwo\n").unwrap();
-    for src in ["typer 1\r\none\r\ntwo\r\n", "typer 1\rone\rtwo\r"] {
-        assert_eq!(format::parse(src), Ok(expected.clone()), "{src:?}");
-    }
+    assert_eq!(format::parse("typer 1\r\none\r\ntwo\r\n"), Ok(expected));
     // A carriage return left at the end of a line used to be lost on the next save.
     for src in ["typer 1\na\r\r\n", "typer 1\na\r"] {
         let doc = format::parse(src).unwrap();
         assert_eq!(format::parse(&format::serialize(&doc)), Ok(doc), "{src:?}");
     }
+}
+
+#[test]
+fn a_carriage_return_inside_a_line_stays_in_its_block() {
+    let parse = |src: &str| format::parse(src).unwrap().blocks;
+    // In text it is a space, so styles carry on over it.
+    assert_eq!(
+        parse("typer 1\n~struck\rstill struck~\n"),
+        [paragraph([Run::text("struck still struck", STRUCK)])]
+    );
+    // In a token's or verbatim block's Markdown source it is a line ending.
+    assert_eq!(
+        parse("typer 1\n~`a\rb`~ c\n"),
+        [paragraph([
+            Run::verbatim("a\nb", STRUCK),
+            Run::text(" c", PLAIN)
+        ])]
+    );
+    assert_eq!(
+        parse("typer 1\n>|code\rmore\n"),
+        [Block::Verbatim("code\nmore".into())]
+    );
+    // Markdown import has always read a lone CR as a line ending, so it can't make one.
+    let doc = markdown::import("~~one\rtwo~~");
+    assert!(!format::serialize(&doc).contains('\r'));
+}
+
+#[test]
+fn a_paragraph_never_holds_a_carriage_return() {
+    let p = Paragraph::from_runs([Run::text("a\r# x", STRUCK), Run::verbatim("`b\rc`", PLAIN)]);
+    assert_eq!(p.text(), "a # x`b\nc`");
+    let doc = Document {
+        blocks: vec![Block::Paragraph(p)],
+    };
+    // Written as one struck paragraph, not a line that reads as a heading.
+    assert_eq!(markdown::export(&doc), "~~a # x~~`b\nc`\n");
+    assert_eq!(markdown::import(&markdown::export(&doc)), doc);
+}
+
+#[test]
+fn loading_many_split_tokens_takes_linear_time() {
+    // Each pair of tokens would read as a hard break if merged, so the model splits them.
+    let body = "`\\\\``\\n` ".repeat(250_000);
+    let start = std::time::Instant::now();
+    let doc = format::parse(&format!("typer 1\n{body}\n")).unwrap();
+    assert_eq!(doc.paragraph(0).unwrap().runs().len(), 3 * 250_000);
+    assert_within(start, "split tokens");
 }
 
 // ---- Property tests ----
