@@ -410,6 +410,7 @@ fn an_unclosed_block_is_closed_once_something_follows_it() {
         ("<style>\ncss", "</style>"),
         ("<?php", "?>"),
         ("<!DOCTYPE html", ">"),
+        ("<textarea>\ntext", "</textarea>"),
         ("<![CDATA[\ndata", "]]>"),
         ("Intro\n\n```\ncode\n\nmore code", "```"),
         // Indented less than any list item's content.
@@ -420,6 +421,7 @@ fn an_unclosed_block_is_closed_once_something_follows_it() {
         // Ended by any type-1 end tag, so the fence after it is what is open.
         ("<pre>\n</style>\n\n```\ncode", "```"),
         ("<script>\nx</pre>\n\n~~~", "~~~"),
+        ("<pre>\n</textarea>\n\n```", "```"),
     ] {
         let mut ed = editing(src);
         assert_eq!(
@@ -475,12 +477,10 @@ fn closed_blocks_never_get_a_closer() {
         // Any of these end tags ends any of these blocks.
         "<pre>\n</style>",
         "<script>\nx</pre>",
-        // Renderers disagree about what is open: cmark-gfm (CommonMark 0.29) doesn't read these
-        // openers as raw HTML blocks, or `</textarea>` as ending one.
-        "<textarea>\ntext",
+        "<pre>\n</textarea>",
+        // cmark-gfm (CommonMark 0.29) doesn't read `<!` and a lowercase letter as an HTML block.
         "<!doctype html",
         "<!x\n\n~~~",
-        "<pre>\n</textarea>\n\n```",
     ] {
         let mut ed = editing(src);
         ed.handle(InputEvent::Text("after".into()));
@@ -493,6 +493,19 @@ fn closed_blocks_never_get_a_closer() {
 }
 
 #[test]
+fn a_raw_html_block_ends_at_any_type_1_end_tag() {
+    let imported = import("<pre>\n</textarea>\n</pre>\n\npara *x*\n\nmore");
+    assert_eq!(
+        imported,
+        doc([
+            Block::Verbatim("<pre>\n</textarea>\n</pre>".into()),
+            paragraph([Run::text("para ", PLAIN), Run::text("x", ITALIC)]),
+            text("more"),
+        ])
+    );
+}
+
+#[test]
 fn an_untouched_import_of_a_block_left_open_is_exported_as_it_was() {
     // Open, but not certainly (it could be inside a list item or HTML block): nothing is closed,
     // and the empty paragraph to type into isn't written for the block to swallow.
@@ -500,7 +513,7 @@ fn an_untouched_import_of_a_block_left_open_is_exported_as_it_was() {
         "Intro\n<!-- note",
         "- item\n  ```\n  code",
         "<!x\n\n~~~",
-        "<pre>\n</textarea>",
+        "  ```\ncode",
     ] {
         let mut markdown = format!("{src}\n");
         for _ in 0..3 {

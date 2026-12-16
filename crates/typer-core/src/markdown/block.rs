@@ -395,17 +395,10 @@ fn span(lines: &[&str], i: usize) -> Span {
     } else if let Some(html) = raw_html_block(s) {
         // The end marker may overlap the opener: `<!-->` and `<?>` are complete.
         let lines = std::iter::once(s).chain(rest.iter().copied());
-        let Some((k, agreed)) = lines
-            .enumerate()
-            .find_map(|(k, line)| Some((k, html.ending(line)?)))
-        else {
-            return Span::Unclosed(html.closer.map(str::to_owned));
+        return match lines.enumerate().find(|(_, line)| html.is_ended_by(line)) {
+            Some((k, _)) => Span::Ends(i + k + 1),
+            None => Span::Unclosed(html.closer.map(str::to_owned)),
         };
-        // Where only some renderers end it, read it as open, and never close it.
-        if !agreed && html.closer.is_some() {
-            return Span::Unclosed(None);
-        }
-        return Span::Ends(i + k + 1);
     } else {
         return Span::Ends(i + 1);
     };
@@ -586,34 +579,28 @@ fn is_fence_close(line: &str, ch: char, len: usize) -> bool {
 struct RawHtml {
     /// A line holding any of these (lowercase) ends the block.
     ends: &'static [&'static str],
-    /// The line export adds to close it, unless renderers disagree about what the opener is.
+    /// The line export adds to close it, unless renderers disagree about whether it is one.
     closer: Option<&'static str>,
 }
 
 impl RawHtml {
-    /// If `line` ends the block, whether all renderers agree that it does: cmark-gfm doesn't end
-    /// one at `</textarea>`.
-    fn ending(&self, line: &str) -> Option<bool> {
+    fn is_ended_by(&self, line: &str) -> bool {
         let line = line.to_ascii_lowercase();
-        let mut found = self.ends.iter().filter(|end| line.contains(**end));
-        let first = found.next()?;
-        Some(*first != "</textarea>" || found.next().is_some())
+        self.ends.iter().any(|end| line.contains(end))
     }
 }
 
 /// If `s` opens a raw HTML block that may contain blank lines, what ends it.
 ///
-/// Where CommonMark versions differ, import still reads the block, but export never closes it:
-/// cmark-gfm (GitHub, CommonMark 0.29) doesn't read `<textarea` as such a block, or `<!`
-/// followed by a lowercase letter. It also doesn't end a type-1 block at `</textarea>`, so a
-/// block that ends only there is never closed either (see [`span`]).
+/// `<!` followed by a lowercase letter opens one only from CommonMark 0.30, and cmark-gfm
+/// (GitHub) follows 0.29. Import still reads it as a block, but export never closes it.
 fn raw_html_block(s: &str) -> Option<RawHtml> {
     const TYPE_1_ENDS: &[&str] = &["</script>", "</pre>", "</style>", "</textarea>"];
     for (tag, closer) in [
-        ("<script", Some("</script>")),
-        ("<pre", Some("</pre>")),
-        ("<style", Some("</style>")),
-        ("<textarea", None),
+        ("<script", "</script>"),
+        ("<pre", "</pre>"),
+        ("<style", "</style>"),
+        ("<textarea", "</textarea>"),
     ] {
         if s.get(..tag.len())
             .is_some_and(|p| p.eq_ignore_ascii_case(tag))
@@ -622,7 +609,7 @@ fn raw_html_block(s: &str) -> Option<RawHtml> {
             // The end tag needn't match the start tag.
             return Some(RawHtml {
                 ends: TYPE_1_ENDS,
-                closer,
+                closer: Some(closer),
             });
         }
     }

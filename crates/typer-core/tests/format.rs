@@ -122,6 +122,12 @@ fn classic_mac_line_endings_are_refused() {
     assert!(!err.to_string().contains("zebra"));
     // A carriage return before the first line break is fine.
     assert!(format::parse("typer 1\r\r\nx\n").is_ok());
+    // With `\n` line endings, a stray CR after the header is no reason to refuse the file.
+    assert!(format::parse("typer 1\r \nabc\n").is_ok());
+    assert_eq!(
+        format::parse("typer 2\rx\ry"),
+        Err(FormatError::UnsupportedVersion("2".into()))
+    );
 }
 
 #[test]

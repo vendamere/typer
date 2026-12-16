@@ -70,9 +70,12 @@ pub fn parse(src: &str) -> Result<Document, FormatError> {
     // tokens, or turn the rest of a verbatim line into a paragraph.
     let src = src.replace("\r\n", "\n");
     let (header, body) = src.split_once('\n').unwrap_or((&src, ""));
+    // A carriage return can only end the header in a file with no other line endings.
     let (header, rest_of_line) = header.split_once('\r').unwrap_or((header, ""));
     match header.strip_prefix("typer ") {
-        Some(_) if !rest_of_line.is_empty() => return Err(FormatError::CarriageReturnLineEndings),
+        Some("1") if !rest_of_line.is_empty() && body.is_empty() => {
+            return Err(FormatError::CarriageReturnLineEndings);
+        }
         Some("1") => {}
         Some(version) => return Err(FormatError::UnsupportedVersion(version.to_owned())),
         None => return Err(FormatError::NotATyperFile),
