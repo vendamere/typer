@@ -115,6 +115,16 @@ fn tokens_that_together_look_like_a_hard_break_stay_tokens() {
 }
 
 #[test]
+fn classic_mac_line_endings_are_refused() {
+    let err = format::parse("typer 1\rzebra\rquokka\r").unwrap_err();
+    assert_eq!(err, FormatError::CarriageReturnLineEndings);
+    // Not the whole file, as a version number.
+    assert!(!err.to_string().contains("zebra"));
+    // A carriage return before the first line break is fine.
+    assert!(format::parse("typer 1\r\r\nx\n").is_ok());
+}
+
+#[test]
 fn windows_line_endings_are_read() {
     let expected = format::parse("typer 1\none\ntwo\n").unwrap();
     assert_eq!(format::parse("typer 1\r\none\r\ntwo\r\n"), Ok(expected));

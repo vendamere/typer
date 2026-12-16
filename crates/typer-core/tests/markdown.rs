@@ -408,7 +408,6 @@ fn an_unclosed_block_is_closed_once_something_follows_it() {
         ("<PRE>\ntext", "</pre>"),
         ("<script>\ncode", "</script>"),
         ("<style>\ncss", "</style>"),
-        ("<textarea>\ntext", "</textarea>"),
         ("<?php", "?>"),
         ("<!DOCTYPE html", ">"),
         ("<![CDATA[\ndata", "]]>"),
@@ -418,6 +417,9 @@ fn an_unclosed_block_is_closed_once_something_follows_it() {
         // Found to swallow what follows on `main`. The list item's fence ends with the item.
         ("<pre>x", "</pre>"),
         ("- ```\n  code\n\n```", "```"),
+        // Ended by any type-1 end tag, so the fence after it is what is open.
+        ("<pre>\n</style>\n\n```\ncode", "```"),
+        ("<script>\nx</pre>\n\n~~~", "~~~"),
     ] {
         let mut ed = editing(src);
         assert_eq!(
@@ -468,6 +470,17 @@ fn closed_blocks_never_get_a_closer() {
         "- item\n  ```\n  code",
         "- item\n  <!-- note",
         "<div>\n```",
+        // Indented 2 after a blank line: still in the list item, which ends it.
+        "- a\n\n  ```\n  code",
+        // Any of these end tags ends any of these blocks.
+        "<pre>\n</style>",
+        "<script>\nx</pre>",
+        // Renderers disagree about what is open: cmark-gfm (CommonMark 0.29) doesn't read these
+        // openers as raw HTML blocks, or `</textarea>` as ending one.
+        "<textarea>\ntext",
+        "<!doctype html",
+        "<!x\n\n~~~",
+        "<pre>\n</textarea>\n\n```",
     ] {
         let mut ed = editing(src);
         ed.handle(InputEvent::Text("after".into()));
@@ -476,6 +489,25 @@ fn closed_blocks_never_get_a_closer() {
             format!("{src}\n\nafter\n"),
             "{src:?}"
         );
+    }
+}
+
+#[test]
+fn an_untouched_import_of_a_block_left_open_is_exported_as_it_was() {
+    // Open, but not certainly (it could be inside a list item or HTML block): nothing is closed,
+    // and the empty paragraph to type into isn't written for the block to swallow.
+    for src in [
+        "Intro\n<!-- note",
+        "- item\n  ```\n  code",
+        "<!x\n\n~~~",
+        "<pre>\n</textarea>",
+    ] {
+        let mut markdown = format!("{src}\n");
+        for _ in 0..3 {
+            let ed = editing(&markdown);
+            markdown = export(ed.document());
+            assert_eq!(markdown, format!("{src}\n"), "{src:?}");
+        }
     }
 }
 
@@ -560,6 +592,13 @@ fn import_and_export_take_linear_time() {
     for (what, src) in [
         ("ampersands", "R&D ".repeat(40_000)),
         ("colons after brackets", "x [a]: y ".repeat(40_000)),
+        ("escaped images", "\\![a](b) ".repeat(40_000)),
+        ("escaped link tails", "[a]\\(b) ".repeat(40_000)),
+        ("escaped entities", "\\&amp; ".repeat(40_000)),
+        ("emphasis", "***a**b*c_d__e ".repeat(20_000)),
+        ("closers without openers", "a* ".repeat(80_000)),
+        ("single tildes", "~a~~ ".repeat(40_000)),
+        ("unmatched backticks", "`a ".repeat(40_000)),
         (
             "a paragraph needing fallbacks",
             format!("{} *>*a*_a_", "[".repeat(40_000)),

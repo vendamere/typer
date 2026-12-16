@@ -192,7 +192,8 @@ See `[the docs](https://example.com)` for more.
 - The first line is a header with the format version, `typer 1`.
 - Lines end with `\n`; when reading, `\r\n` does too. Any other carriage return stays in its
   line, read as a space in text and as a line break in Markdown source (a token or verbatim
-  block), so a document never holds one.
+  block), so a document never holds one. A file whose lines end with a carriage return alone
+  (classic Mac OS) is refused rather than read as one line.
 - Every following line is one block. Spaces are stored exactly as typed, and an empty line is an
   empty paragraph.
 - In a paragraph, `*`, `_` and `~` *toggle* bold, italic and strike-through. Because they are
@@ -260,10 +261,14 @@ library) so that verbatim content passes through byte-for-byte.
   is only done where the opener is certainly open: it starts a chunk (after a blank line, or at
   the start of the block) and is indented by less than 2 columns, so it can't be inside a list
   item or HTML block. Elsewhere (a fence inside a list item, say) the block is left as it is,
-  and what follows can still be swallowed.
+  and what follows can still be swallowed. The same goes where renderers disagree about what is
+  open: cmark-gfm (GitHub, CommonMark 0.29) doesn't read `<textarea` or `<!` and a lowercase
+  letter as opening a raw HTML block, or end a `<pre>`, `<script>` or `<style>` block at
+  `</textarea>` (any of the other three end tags ends any of them, as CommonMark says).
 - The editor adds an empty paragraph to type into after a final verbatim block. After a block
-  left open it isn't exported, so such an untouched import is exported byte-for-byte. After any
-  other verbatim block it is: `# Title` exports with an empty paragraph after it.
+  left open, certainly or not, it isn't exported: it would be swallowed, growing the block on
+  every save. So such an untouched import is exported byte-for-byte. After any other verbatim
+  block it is: `# Title` exports with an empty paragraph after it.
 - Import reads `\r\n` and a lone `\r` as line endings, and a file holding only an empty
   paragraph as a new document.
 - Import turns soft line breaks into spaces (typer wraps text itself) and drops a line break

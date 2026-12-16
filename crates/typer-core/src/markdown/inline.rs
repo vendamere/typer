@@ -52,6 +52,7 @@ enum Item {
 
 /// A run of `*`, `_` or `~` characters. Closing matches use characters from the left (`lo`),
 /// opening matches from the right (`hi`); whatever is left in between is a stray token.
+#[cfg_attr(test, derive(Clone, Debug, PartialEq))]
 struct Delim {
     ch: char,
     orig: usize,
@@ -59,7 +60,6 @@ struct Delim {
     hi: usize,
     can_open: bool,
     can_close: bool,
-    active: bool,
     closes: Vec<Kind>,
     opens: Vec<Kind>,
 }
@@ -73,14 +73,7 @@ impl Delim {
 /// Splits `chars` into items, each with the chars it was read from.
 fn lex(chars: &[char]) -> (Vec<(Item, &[char])>, Vec<Delim>) {
     let closing = closing_brackets(chars);
-    let bracket_token_end = |chars: &[char], open: usize| {
-        let close = closing[open]?;
-        let tail = match chars.get(close + 1) {
-            Some('(' | '[') => closing[close + 1],
-            _ => None,
-        };
-        Some(tail.unwrap_or(close) + 1)
-    };
+    let bracket_token_end = |chars: &[char], open| bracket_token_end(chars, &closing, open);
     let mut items = Vec::new();
     let mut delims = Vec::new();
     let mut i = 0;
@@ -122,7 +115,6 @@ fn lex(chars: &[char]) -> (Vec<(Item, &[char])>, Vec<Delim>) {
                     hi: k,
                     can_open: can_open && usable,
                     can_close: can_close && usable,
-                    active: true,
                     closes: Vec::new(),
                     opens: Vec::new(),
                 });
@@ -200,20 +192,36 @@ pub(crate) fn parse(src: &str) -> Paragraph {
     Paragraph::from_runs(runs)
 }
 
-/// CommonMark's "process emphasis", without the openers-bottom optimization.
+/// CommonMark's "process emphasis": each closer, left to right, takes the nearest opener before
+/// it that it can pair with, and the delimiters between them can no longer open.
+///
+/// Linear, as in CommonMark: openers are kept on a stack, and once a search for one kind of
+/// closer has failed, later closers of that kind don't search below that point again. (Whether
+/// an opener suits a closer depends only on the closer's char, whether it can open, and its
+/// length mod 3; and openers only ever lose that ability.)
 fn match_delimiters(delims: &mut [Delim]) {
+    // Delimiters that can still open, nearest last.
+    let mut openers: Vec<usize> = Vec::new();
+    // For each kind of closer, how far down the stack a search is still worth doing.
+    let mut bottom = [[[0usize; 3]; 2]; 3];
     for c in 0..delims.len() {
         while delims[c].can_close && delims[c].remaining() > 0 {
             let closer = &delims[c];
-            let opener = (0..c).rev().find(|&o| {
-                let o = &delims[o];
-                o.active
-                    && o.ch == closer.ch
-                    && o.can_open
-                    && o.remaining() > 0
-                    && !violates_rule_of_three(o, closer)
+            let ch = match closer.ch {
+                '*' => 0,
+                '_' => 1,
+                _ => 2,
+            };
+            let floor = &mut bottom[ch][usize::from(closer.can_open)][closer.orig % 3];
+            let found = (*floor..openers.len()).rev().find(|&k| {
+                let o = &delims[openers[k]];
+                o.ch == closer.ch && !violates_rule_of_three(o, closer)
             });
-            let Some(o) = opener else { break };
+            let Some(k) = found else {
+                *floor = openers.len();
+                break;
+            };
+            let o = openers[k];
             let used =
                 if closer.ch == '~' || (delims[o].remaining() >= 2 && closer.remaining() >= 2) {
                     2
@@ -229,9 +237,14 @@ fn match_delimiters(delims: &mut [Delim]) {
             delims[o].opens.push(kind);
             delims[c].lo += used;
             delims[c].closes.push(kind);
-            for between in &mut delims[o + 1..c] {
-                between.active = false;
+            openers.truncate(if delims[o].remaining() > 0 { k + 1 } else { k });
+            // A floor above the stack's new top would skip openers pushed later.
+            for floor in bottom.iter_mut().flatten().flatten() {
+                *floor = (*floor).min(openers.len());
             }
+        }
+        if delims[c].can_open && delims[c].remaining() > 0 {
+            openers.push(c);
         }
     }
 }
@@ -265,7 +278,9 @@ fn code_span_end(chars: &[char], from: usize, k: usize) -> Option<usize> {
     None
 }
 
-/// Index of the bracket that closes the one at `open`, honouring nesting and escapes.
+/// Index of the bracket that closes the one at `open`, honouring nesting and escapes: what
+/// [`closing_brackets`] finds for every bracket at once.
+#[cfg(test)]
 fn matching(chars: &[char], open: usize, (l, r): (char, char)) -> Option<usize> {
     let mut depth = 0;
     let mut j = open;
@@ -286,7 +301,7 @@ fn matching(chars: &[char], open: usize, (l, r): (char, char)) -> Option<usize> 
     None
 }
 
-/// For each `[` and `(`, the index of the bracket that closes it (as [`matching`] finds it), in
+/// For each `[` and `(`, the index of the bracket that closes it, honouring nesting and escapes, in
 /// one pass. Brackets the lexer never starts at, because they are escaped, may differ.
 fn closing_brackets(chars: &[char]) -> Vec<Option<usize>> {
     let mut closing = vec![None; chars.len()];
@@ -315,12 +330,11 @@ fn closing_brackets(chars: &[char]) -> Vec<Option<usize>> {
 }
 
 /// End of a bracket token starting at `open` (`[...]`, optionally followed by `(...)` or
-/// `[...]`): links, images, reference links, footnotes.
-fn bracket_token_end(chars: &[char], open: usize) -> Option<usize> {
-    let close = matching(chars, open, ('[', ']'))?;
+/// `[...]`): links, images, reference links, footnotes. `closing` is [`closing_brackets`].
+fn bracket_token_end(chars: &[char], closing: &[Option<usize>], open: usize) -> Option<usize> {
+    let close = closing[open]?;
     let tail = match chars.get(close + 1) {
-        Some('(') => matching(chars, close + 1, ('(', ')')),
-        Some('[') => matching(chars, close + 1, ('[', ']')),
+        Some('(' | '[') => closing[close + 1],
         _ => None,
     };
     Some(tail.unwrap_or(close) + 1)
@@ -525,18 +539,33 @@ fn render(paragraph: &Paragraph, encoding: &Encoding) -> String {
     }
 
     let newlines: Vec<usize> = out.match_indices('\n').map(|(i, _)| i).collect();
+    // Where a bracket token would start: computed once, on first use.
+    let mut brackets: Option<(Vec<usize>, Vec<Option<usize>>)> = None;
     // The line start and the colon of a link definition there, for the last line looked at.
     let mut definition: Option<(usize, Option<usize>)> = None;
-    // Right to left, so earlier offsets stay valid.
+    // Byte offsets to escape, decided right to left: a decision can depend on what is escaped
+    // to its right (a `<` before an escaped `!` starts no tag), never on its left.
+    let mut escapes: Vec<usize> = Vec::new();
     for &pos in contextual.iter().rev() {
         let rest = &out[pos..];
         let escape = match rest.as_bytes()[0] {
-            b'<' => rest[1..].starts_with(is_html_lead),
+            b'<' => rest[1..].starts_with(is_html_lead) && escapes.last() != Some(&(pos + 1)),
             // An entity is at most 34 chars long.
             b'&' => entity_len(&rest.chars().take(36).collect::<Vec<_>>()).is_some(),
             b'!' => {
-                rest[1..].starts_with('[')
-                    && bracket_token_end(&rest.chars().collect::<Vec<_>>(), 1).is_some()
+                rest[1..].starts_with('[') && {
+                    let (starts, closing) = brackets.get_or_insert_with(|| {
+                        let chars: Vec<char> = out.chars().collect();
+                        (
+                            out.char_indices().map(|(i, _)| i).collect(),
+                            closing_brackets(&chars),
+                        )
+                    });
+                    // Escapes added to the right are never brackets, so the match holds.
+                    starts
+                        .binary_search(&(pos + 1))
+                        .is_ok_and(|open| closing[open].is_some())
+                }
             }
             // After an unescaped `]`, a `(` would join a link.
             b'(' => out[..pos].strip_suffix(']').is_some_and(|before| {
@@ -560,18 +589,32 @@ fn render(paragraph: &Paragraph, encoding: &Encoding) -> String {
             _ => false,
         };
         if escape {
-            out.insert(pos, '\\');
+            escapes.push(pos);
         }
     }
+    escapes.reverse();
+    let out = with_backslashes_at(&out, &escapes);
+    let starts = block_starts_to_escape(&out);
+    with_backslashes_at(&out, &starts)
+}
 
-    escape_block_starts(&mut out);
+/// `text` with a backslash inserted before each of the byte offsets in `at`, in ascending order.
+fn with_backslashes_at(text: &str, at: &[usize]) -> String {
+    let mut out = String::with_capacity(text.len() + at.len());
+    let mut from = 0;
+    for &pos in at {
+        out.push_str(&text[from..pos]);
+        out.push('\\');
+        from = pos;
+    }
+    out.push_str(&text[from..]);
     out
 }
 
-/// Escapes the start of each line that would otherwise be read as a block construct (a
+/// Where to escape the start of each line that would otherwise be read as a block construct (a
 /// heading, list item, quote, ...). Lines after the first only exist in paragraphs read from
 /// files with soft line breaks.
-fn escape_block_starts(out: &mut String) {
+fn block_starts_to_escape(out: &str) -> Vec<usize> {
     let mut inserts = Vec::new();
     let mut line_start = 0;
     for line in out.split('\n') {
@@ -587,14 +630,48 @@ fn escape_block_starts(out: &mut String) {
         }
         line_start += line.len() + 1;
     }
-    for pos in inserts.into_iter().rev() {
-        out.insert(pos, '\\');
-    }
+    inserts
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// `match_delimiters` as it was, searching every delimiter before each closer.
+    fn full_search(delims: &mut [Delim]) {
+        let mut active = vec![true; delims.len()];
+        for c in 0..delims.len() {
+            while delims[c].can_close && delims[c].remaining() > 0 {
+                let closer = &delims[c];
+                let opener = (0..c).rev().find(|&o| {
+                    let o_ = &delims[o];
+                    active[o]
+                        && o_.ch == closer.ch
+                        && o_.can_open
+                        && o_.remaining() > 0
+                        && !violates_rule_of_three(o_, closer)
+                });
+                let Some(o) = opener else { break };
+                let used = if closer.ch == '~'
+                    || (delims[o].remaining() >= 2 && closer.remaining() >= 2)
+                {
+                    2
+                } else {
+                    1
+                };
+                let kind = match (closer.ch, used) {
+                    ('~', _) => Kind::Struck,
+                    (_, 2) => Kind::Bold,
+                    _ => Kind::Italic,
+                };
+                delims[o].hi -= used;
+                delims[o].opens.push(kind);
+                delims[c].lo += used;
+                delims[c].closes.push(kind);
+                active[o + 1..c].fill(false);
+            }
+        }
+    }
 
     #[test]
     fn entities() {
@@ -609,6 +686,18 @@ mod tests {
     }
 
     proptest::proptest! {
+        /// The stack and floors in `match_delimiters` change nothing: it pairs delimiters as a
+        /// search of everything before each closer does.
+        #[test]
+        fn delimiters_match_as_a_full_search_would(src in "[a *_~.]{0,30}") {
+            let chars: Vec<char> = src.chars().collect();
+            let (_, mut fast) = lex(&chars);
+            let mut slow = fast.clone();
+            match_delimiters(&mut fast);
+            full_search(&mut slow);
+            proptest::prop_assert_eq!(fast, slow);
+        }
+
         /// The lexer's one-pass bracket matching agrees with [`matching`] at every bracket that
         /// isn't escaped, which is wherever the lexer looks one up.
         #[test]
@@ -631,7 +720,10 @@ mod tests {
 
     #[test]
     fn bracket_tokens() {
-        let end = |s: &str| bracket_token_end(&s.chars().collect::<Vec<_>>(), 0);
+        let end = |s: &str| {
+            let chars: Vec<char> = s.chars().collect();
+            bracket_token_end(&chars, &closing_brackets(&chars), 0)
+        };
         assert_eq!(end("[a](b) c"), Some(6));
         assert_eq!(end("[a [b]](c(d)) e"), Some(13));
         assert_eq!(end("[a][ref] x"), Some(8));

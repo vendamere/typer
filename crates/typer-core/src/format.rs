@@ -42,6 +42,9 @@ pub enum FormatError {
     NotATyperFile,
     /// The file was written by a newer version of typer.
     UnsupportedVersion(String),
+    /// Its lines end with a carriage return alone (as on classic Mac OS), which typer never
+    /// writes. Read as one line, the whole document would be lost.
+    CarriageReturnLineEndings,
 }
 
 impl fmt::Display for FormatError {
@@ -49,6 +52,12 @@ impl fmt::Display for FormatError {
         match self {
             FormatError::NotATyperFile => write!(f, "not a typer file (missing `{HEADER}` header)"),
             FormatError::UnsupportedVersion(v) => write!(f, "unsupported typer file version {v}"),
+            FormatError::CarriageReturnLineEndings => {
+                write!(
+                    f,
+                    "lines end with a carriage return alone; typer files use `\\n`"
+                )
+            }
         }
     }
 }
@@ -61,7 +70,9 @@ pub fn parse(src: &str) -> Result<Document, FormatError> {
     // tokens, or turn the rest of a verbatim line into a paragraph.
     let src = src.replace("\r\n", "\n");
     let (header, body) = src.split_once('\n').unwrap_or((&src, ""));
+    let (header, rest_of_line) = header.split_once('\r').unwrap_or((header, ""));
     match header.strip_prefix("typer ") {
+        Some(_) if !rest_of_line.is_empty() => return Err(FormatError::CarriageReturnLineEndings),
         Some("1") => {}
         Some(version) => return Err(FormatError::UnsupportedVersion(version.to_owned())),
         None => return Err(FormatError::NotATyperFile),

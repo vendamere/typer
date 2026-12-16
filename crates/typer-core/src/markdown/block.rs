@@ -105,12 +105,13 @@ pub(crate) fn export(doc: &Document) -> String {
         return String::new();
     }
     let mut blocks = &doc.blocks[..];
-    // The editor adds an empty paragraph to type into after a final verbatim block. After an
-    // unclosed one it isn't content: exporting it would close, and so change, an untouched import.
+    // The editor adds an empty paragraph to type into after a final verbatim block. After one
+    // left open it isn't content: exported, it would either close the block, changing an
+    // untouched import, or be swallowed, growing the block on every save.
     if let [before @ .., Block::Paragraph(last)] = blocks
         && last.is_empty()
         && let Some(Block::Verbatim(text)) = before.last()
-        && missing_closer(text).is_some()
+        && matches!(left_open(text), Open::Yes(_))
     {
         blocks = before;
     }
@@ -376,8 +377,9 @@ fn skip_line(lines: &[&str], i: usize) -> usize {
 enum Span {
     /// Up to this line index.
     Ends(usize),
-    /// It is never closed. This line would close it.
-    Unclosed(String),
+    /// It is never closed. Holds the line that would close it, unless renderers disagree about
+    /// what it is.
+    Unclosed(Option<String>),
 }
 
 fn span(lines: &[&str], i: usize) -> Span {
@@ -389,16 +391,21 @@ fn span(lines: &[&str], i: usize) -> Span {
     let rest = &lines[i + 1..];
     let (close, closer) = if let Some((ch, len)) = fence_open(s) {
         let close = rest.iter().position(|line| is_fence_close(line, ch, len));
-        (close, ch.to_string().repeat(len))
-    } else if let Some(end) = raw_html_block(s) {
+        (close, Some(ch.to_string().repeat(len)))
+    } else if let Some(html) = raw_html_block(s) {
         // The end marker may overlap the opener: `<!-->` and `<?>` are complete.
-        if s.to_ascii_lowercase().contains(end) {
-            return Span::Ends(i + 1);
+        let lines = std::iter::once(s).chain(rest.iter().copied());
+        let Some((k, agreed)) = lines
+            .enumerate()
+            .find_map(|(k, line)| Some((k, html.ending(line)?)))
+        else {
+            return Span::Unclosed(html.closer.map(str::to_owned));
+        };
+        // Where only some renderers end it, read it as open, and never close it.
+        if !agreed && html.closer.is_some() {
+            return Span::Unclosed(None);
         }
-        let close = rest
-            .iter()
-            .position(|line| line.to_ascii_lowercase().contains(end));
-        (close, end.to_owned())
+        return Span::Ends(i + k + 1);
     } else {
         return Span::Ends(i + 1);
     };
@@ -408,13 +415,20 @@ fn span(lines: &[&str], i: usize) -> Span {
     }
 }
 
-/// The line that would close what a verbatim block leaves open, if it is certainly open.
+/// Whether a verbatim block leaves a fence or raw HTML block open, as import reads it.
+enum Open {
+    No,
+    /// Holds the line that closes it, if it is certainly open and that line is known.
+    Yes(Option<String>),
+}
+
+/// Reads a verbatim block for what it leaves open.
 ///
-/// Import doesn't track containers, so only an opener at the margin that starts its chunk counts:
-/// anywhere else it may be inside a list item or HTML block, whose end would also end it (or it
-/// may not be an opener at all). After a blank line, a line indented less than any list item's
-/// content (which starts 2 columns in, at least) is inside neither.
-fn missing_closer(text: &str) -> Option<String> {
+/// Import doesn't track containers, so a closer is only given for an opener at the margin that
+/// starts its chunk: anywhere else it may be inside a list item or HTML block, whose end would
+/// also end it (or it may not be an opener at all). After a blank line, a line indented less
+/// than any list item's content (which starts 2 columns in, at least) is inside neither.
+fn left_open(text: &str) -> Open {
     let lines: Vec<&str> = text.split('\n').collect();
     let mut i = 0;
     while i < lines.len() {
@@ -422,11 +436,19 @@ fn missing_closer(text: &str) -> Option<String> {
             Span::Ends(next) => i = next,
             Span::Unclosed(closer) => {
                 let certain = split_indent(lines[i]).0 < 2 && (i == 0 || is_blank(lines[i - 1]));
-                return certain.then_some(closer);
+                return Open::Yes(closer.filter(|_| certain));
             }
         }
     }
-    None
+    Open::No
+}
+
+/// The line that closes what a verbatim block leaves open, if it is certainly open.
+fn missing_closer(text: &str) -> Option<String> {
+    match left_open(text) {
+        Open::Yes(closer) => closer,
+        Open::No => None,
+    }
 }
 
 pub(crate) fn is_blank(line: &str) -> bool {
@@ -560,33 +582,64 @@ fn is_fence_close(line: &str, ch: char, len: usize) -> bool {
     indent < 4 && n >= len && is_blank(&s[n..])
 }
 
-/// If `s` opens a raw HTML block that may contain blank lines (CommonMark types 1–5), returns
-/// the (lowercase) end marker.
-fn raw_html_block(s: &str) -> Option<&'static str> {
-    for (tag, end) in [
-        ("<script", "</script>"),
-        ("<pre", "</pre>"),
-        ("<style", "</style>"),
-        ("<textarea", "</textarea>"),
+/// A raw HTML block that may contain blank lines (CommonMark types 1–5).
+struct RawHtml {
+    /// A line holding any of these (lowercase) ends the block.
+    ends: &'static [&'static str],
+    /// The line export adds to close it, unless renderers disagree about what the opener is.
+    closer: Option<&'static str>,
+}
+
+impl RawHtml {
+    /// If `line` ends the block, whether all renderers agree that it does: cmark-gfm doesn't end
+    /// one at `</textarea>`.
+    fn ending(&self, line: &str) -> Option<bool> {
+        let line = line.to_ascii_lowercase();
+        let mut found = self.ends.iter().filter(|end| line.contains(**end));
+        let first = found.next()?;
+        Some(*first != "</textarea>" || found.next().is_some())
+    }
+}
+
+/// If `s` opens a raw HTML block that may contain blank lines, what ends it.
+///
+/// Where CommonMark versions differ, import still reads the block, but export never closes it:
+/// cmark-gfm (GitHub, CommonMark 0.29) doesn't read `<textarea` as such a block, or `<!`
+/// followed by a lowercase letter. It also doesn't end a type-1 block at `</textarea>`, so a
+/// block that ends only there is never closed either (see [`span`]).
+fn raw_html_block(s: &str) -> Option<RawHtml> {
+    const TYPE_1_ENDS: &[&str] = &["</script>", "</pre>", "</style>", "</textarea>"];
+    for (tag, closer) in [
+        ("<script", Some("</script>")),
+        ("<pre", Some("</pre>")),
+        ("<style", Some("</style>")),
+        ("<textarea", None),
     ] {
         if s.get(..tag.len())
             .is_some_and(|p| p.eq_ignore_ascii_case(tag))
             && (ends_marker(s, tag.len()) || s[tag.len()..].starts_with('>'))
         {
-            return Some(end);
+            // The end tag needn't match the start tag.
+            return Some(RawHtml {
+                ends: TYPE_1_ENDS,
+                closer,
+            });
         }
     }
-    if s.starts_with("<!--") {
-        Some("-->")
+    let (ends, closer): (&'static [&'static str], _) = if s.starts_with("<!--") {
+        (&["-->"], Some("-->"))
     } else if s.starts_with("<![CDATA[") {
-        Some("]]>")
+        (&["]]>"], Some("]]>"))
     } else if s.starts_with("<?") {
-        Some("?>")
-    } else if s.starts_with("<!") && s[2..].starts_with(|c: char| c.is_ascii_alphabetic()) {
-        Some(">")
+        (&["?>"], Some("?>"))
+    } else if let Some(c) = s.strip_prefix("<!").and_then(|r| r.chars().next())
+        && c.is_ascii_alphabetic()
+    {
+        (&[">"], c.is_ascii_uppercase().then_some(">"))
     } else {
-        None
-    }
+        return None;
+    };
+    Some(RawHtml { ends, closer })
 }
 
 #[cfg(test)]
