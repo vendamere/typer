@@ -12,8 +12,8 @@
 //! ```
 //!
 //! - The first line is the header, `typer 1`.
-//! - Every following line is one block (`\n`, `\r\n` and `\r` all end a line). Spaces are stored exactly as typed; an empty line is an
-//!   empty paragraph.
+//! - Every following line is one block (`\n`, `\r\n` and `\r` all end a line). Spaces are stored
+//!   exactly as typed; an empty line is an empty paragraph.
 //! - In a paragraph, `*`, `_` and `~` toggle bold, italic and strike-through. Toggles can overlap
 //!   freely (`*a _b* c_`), and all styles end at the end of the line.
 //! - `` `...` `` is an inline verbatim token (imported Markdown typer doesn't support, such as a

@@ -13,6 +13,11 @@ fn doc(blocks: impl IntoIterator<Item = Block>) -> Document {
     }
 }
 
+/// An editor that has just opened this Markdown.
+fn editing(src: &str) -> Editor {
+    Editor::new(import(src), StrikeConfig::default())
+}
+
 fn text(s: &str) -> Block {
     paragraph([Run::text(s, PLAIN)])
 }
@@ -360,7 +365,7 @@ fn a_lone_carriage_return_is_a_line_ending() {
 
 #[test]
 fn a_colon_typed_after_a_reference_keeps_it_a_reference() {
-    let mut ed = Editor::new(import("[^1]"), StrikeConfig::default());
+    let mut ed = editing("[^1]");
     ed.handle(InputEvent::Text(": see above".into()));
     let markdown = export(ed.document());
     assert_eq!(markdown, "[^1]\\: see above\n");
@@ -388,7 +393,7 @@ fn an_unclosed_block_is_closed_once_something_follows_it() {
         ("<![CDATA[\ndata", "]]>"),
         ("Intro\n\n```\ncode\n\nmore code", "```"),
     ] {
-        let mut ed = Editor::new(import(src), StrikeConfig::default());
+        let mut ed = editing(src);
         assert_eq!(
             export(ed.document()),
             format!("{src}\n"),
@@ -408,7 +413,7 @@ fn an_unclosed_block_is_closed_once_something_follows_it() {
 
 #[test]
 fn blank_paragraphs_typed_after_an_unclosed_block_are_outside_it() {
-    let mut ed = Editor::new(import("```\ncode"), StrikeConfig::default());
+    let mut ed = editing("```\ncode");
     ed.handle(InputEvent::Enter);
     assert_eq!(
         export(ed.document()),
@@ -426,7 +431,7 @@ fn closed_blocks_never_get_a_closer() {
         "- a list",
         "    ``` indented code",
     ] {
-        let mut ed = Editor::new(import(src), StrikeConfig::default());
+        let mut ed = editing(src);
         ed.handle(InputEvent::Text("after".into()));
         assert_eq!(
             export(ed.document()),
@@ -573,8 +578,7 @@ proptest! {
         typed in "[a *_~`:(!.]{0,4}",
         bold in any::<bool>(),
     ) {
-        let imported = import(&src);
-        let mut ed = Editor::new(imported, StrikeConfig::default());
+        let mut ed = editing(&src);
         for (start, len) in strikes {
             let range = Range::new(Pos::new(0, start), Pos::new(0, start + len));
             ed.handle(InputEvent::StrikeRange(range));
@@ -625,7 +629,8 @@ proptest! {
         prop_assert_eq!(export(&import(&markdown)), export(&back));
     }
 
-    /// The same for tokens no import makes, which a hand-edited `.typer` file can hold.
+    /// Text and strikes also survive tokens no import makes, which a hand-edited `.typer` file
+    /// can hold.
     #[test]
     fn any_tokens_keep_their_text_and_strikes(
         parts in prop::collection::vec(

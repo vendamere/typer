@@ -14,7 +14,7 @@
 
 use std::borrow::Cow;
 
-use crate::model::{Block, Document, HARD_BREAK, Paragraph, Run, RunKind, Style};
+use crate::model::{Block, Document, Paragraph, Run, RunKind, Style};
 
 use super::inline;
 
@@ -38,11 +38,8 @@ pub(crate) fn import(src: &str) -> Document {
             i = skip_line(&lines, i);
         }
         let chunk = &lines[start..i];
-        // An indented chunk right after a verbatim block continues it (a list item's second
-        // paragraph, for example).
-        let continues_verbatim =
-            matches!(blocks.last(), Some(Block::Verbatim(_))) && chunk[0].starts_with([' ', '\t']);
-        if continues_verbatim || chunk.iter().any(|line| is_block_line(line)) {
+        let after_verbatim = matches!(blocks.last(), Some(Block::Verbatim(_)));
+        if is_verbatim_chunk(chunk, after_verbatim) {
             let text = chunk.join("\n");
             // Adjacent verbatim chunks become one block; exporting it gives the same bytes.
             match blocks.last_mut() {
@@ -61,13 +58,22 @@ pub(crate) fn import(src: &str) -> Document {
             }));
         }
     }
-    // A lone empty paragraph is a new document, which exports as an empty file.
-    if let [Block::Paragraph(p)] = &blocks[..]
-        && p.is_empty()
-    {
+    if is_new_document(&blocks) {
         blocks.clear();
     }
     Document { blocks }
+}
+
+/// Whether import keeps this chunk as verbatim. An indented chunk right after a verbatim block
+/// continues it (a list item's second paragraph, for example).
+fn is_verbatim_chunk(chunk: &[&str], after_verbatim: bool) -> bool {
+    (after_verbatim && chunk[0].starts_with([' ', '\t']))
+        || chunk.iter().any(|line| is_block_line(line))
+}
+
+/// A lone empty paragraph is a new document, which exports as an empty file.
+fn is_new_document(blocks: &[Block]) -> bool {
+    matches!(blocks, [Block::Paragraph(p)] if p.is_empty())
 }
 
 /// Markdown ignores the indentation and line breaks of a paragraph's source lines; typer wraps
@@ -91,20 +97,11 @@ fn import_paragraph(chunk: &[&str]) -> Paragraph {
     if text == EMPTY_PARAGRAPH {
         return Paragraph::new();
     }
-    let indent = text.len() - text.trim_start_matches(NBSP).len();
-    let text = format!(
-        "{}{}",
-        " ".repeat(indent / NBSP.len_utf8()),
-        &text[indent..]
-    );
-    inline::parse(&text)
+    inline::parse(&map_lead(&text, &[NBSP], ' '))
 }
 
 pub(crate) fn export(doc: &Document) -> String {
-    // A new document is a single empty paragraph; export it as an empty file.
-    if let [Block::Paragraph(p)] = &doc.blocks[..]
-        && p.is_empty()
-    {
+    if is_new_document(&doc.blocks) {
         return String::new();
     }
     let mut blocks = &doc.blocks[..];
@@ -167,11 +164,8 @@ fn write_paragraph(paragraph: &Paragraph) -> (Paragraph, String) {
     let mut tried: Vec<Paragraph> = Vec::new();
     for fallback in FALLBACKS {
         let candidate = fallback(paragraph);
-        if let Some(i) = tried.iter().position(|p| *p == candidate) {
-            // Already failed. Keep the latest candidate, the plainest, last.
-            let failed = tried.remove(i);
-            tried.push(failed);
-            continue;
+        if tried.contains(&candidate) {
+            continue; // Already failed.
         }
         // Leading whitespace is written as no-break spaces, and read back as spaces.
         let written = indent_to_write(&candidate);
@@ -185,7 +179,7 @@ fn write_paragraph(paragraph: &Paragraph) -> (Paragraph, String) {
     }
     // What's left is whitespace Markdown can't hold (a paragraph of a single space, or of
     // whitespace tokens). The plainest form has no markers to be read as text.
-    let plainest = tried.pop().unwrap_or_default();
+    let plainest = FALLBACKS[FALLBACKS.len() - 1](paragraph);
     let markdown = inline::renderings(&indent_to_write(&plainest))
         .next()
         .unwrap_or_default();
@@ -195,18 +189,16 @@ fn write_paragraph(paragraph: &Paragraph) -> (Paragraph, String) {
 /// Whether `markdown`, as a chunk of a file, is imported as exactly this paragraph.
 fn reads_back_as(markdown: &str, expected: &Paragraph) -> bool {
     let lines: Vec<&str> = markdown.split('\n').collect();
-    // Indented, it could also continue a verbatim block before it.
-    !markdown.starts_with([' ', '\t'])
-        && !lines
-            .iter()
-            .any(|line| is_blank(line) || is_block_line(line))
+    // It could come after a verbatim block, which it would continue if indented.
+    !lines.iter().any(|line| is_blank(line))
+        && !is_verbatim_chunk(&lines, true)
         && import_paragraph(&lines) == *expected
 }
 
 /// A copy with hard breaks, which are whitespace, as spaces.
 fn without_breaks(paragraph: &Paragraph) -> Paragraph {
     Paragraph::from_runs(paragraph.runs().iter().map(|run| match run.kind {
-        RunKind::Verbatim if run.text == HARD_BREAK => Run::text(" ", run.style),
+        RunKind::Verbatim if run.is_hard_break() => Run::text(" ", run.style),
         _ => run.clone(),
     }))
 }
@@ -221,9 +213,9 @@ fn without_emphasis(paragraph: &Paragraph) -> Paragraph {
     }))
 }
 
-/// An indent that starts with a space or tab as no-break spaces, to write. Markdown strips the
-/// former (and reads four as a code block) but keeps the latter, which look the same in a
-/// plain-text editor.
+/// Writes an indent that starts with a space or tab as no-break spaces. Markdown strips spaces
+/// and tabs (and reads four spaces as a code block) but keeps no-break spaces, which look the
+/// same in a plain-text editor.
 fn indent_to_write(p: &Paragraph) -> Cow<'_, Paragraph> {
     let from: &[char] = match p.runs().first().and_then(|run| run.text.chars().next()) {
         Some(' ') => &[' ', NBSP],
@@ -243,15 +235,23 @@ fn map_indent<'a>(p: &'a Paragraph, from: &[char], to: char) -> Cow<'a, Paragrap
     let Some(first) = p.runs().first().filter(|r| r.kind == RunKind::Text) else {
         return Cow::Borrowed(p);
     };
-    let rest = first.text.trim_start_matches(from);
-    let lead = &first.text[..first.text.len() - rest.len()];
-    if lead.chars().all(|c| c == to) {
+    let Cow::Owned(text) = map_lead(&first.text, from, to) else {
         return Cow::Borrowed(p);
+    };
+    let mut runs = p.runs().to_vec();
+    runs[0].text = text;
+    Cow::Owned(Paragraph::from_runs(runs))
+}
+
+/// Replaces each of the leading chars of `text` that is one of `from` with `to`.
+fn map_lead<'a>(text: &'a str, from: &[char], to: char) -> Cow<'a, str> {
+    let rest = text.trim_start_matches(from);
+    let lead = &text[..text.len() - rest.len()];
+    if lead.chars().all(|c| c == to) {
+        return Cow::Borrowed(text);
     }
     let indent: String = lead.chars().map(|_| to).collect();
-    let mut runs = p.runs().to_vec();
-    runs[0].text = format!("{indent}{rest}");
-    Cow::Owned(Paragraph::from_runs(runs))
+    Cow::Owned(format!("{indent}{rest}"))
 }
 
 /// Returns the index of the line after `lines[i]`, skipping over the rest of a fenced code

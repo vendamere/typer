@@ -10,8 +10,6 @@
 //! Whether an encoding really reads back as intended is checked in [`super::block`], which
 //! picks among them.
 
-use std::ops;
-
 use crate::model::{HARD_BREAK, Paragraph, Run, RunKind, Style, push_text_char};
 
 use super::block;
@@ -43,10 +41,10 @@ impl Kind {
 enum Item {
     Text(char),
     /// A construct: a link, code span, tag, entity or hard break.
-    Token(String),
+    Token,
     /// A character Markdown gives a meaning to that doesn't form a construct here. (Stray
     /// delimiters are only known after matching, so they are `Delim`s.)
-    Stray(String),
+    Stray,
     Delim(usize),
 }
 
@@ -70,10 +68,8 @@ impl Delim {
     }
 }
 
-/// Splits `chars` into items, each with the range of chars it was read from.
-fn lex(chars: &[char]) -> (Vec<(Item, ops::Range<usize>)>, Vec<Delim>) {
-    let token = |range: ops::Range<usize>| Item::Token(chars[range].iter().collect());
-    let stray = |range: ops::Range<usize>| Item::Stray(chars[range].iter().collect());
+/// Splits `chars` into items, each with the chars it was read from.
+fn lex(chars: &[char]) -> (Vec<(Item, &[char])>, Vec<Delim>) {
     let mut items = Vec::new();
     let mut delims = Vec::new();
     let mut i = 0;
@@ -83,14 +79,14 @@ fn lex(chars: &[char]) -> (Vec<(Item, ops::Range<usize>)>, Vec<Delim>) {
         let (item, len) = match c {
             '\\' => match next {
                 Some(d) if d.is_ascii_punctuation() => (Item::Text(d), 2),
-                Some('\n') => (Item::Token(HARD_BREAK.into()), 2),
-                _ => (stray(i..i + 1), 1),
+                Some('\n') => (Item::Token, 2),
+                _ => (Item::Stray, 1),
             },
             '`' => {
                 let k = run_len(chars, i);
                 match code_span_end(chars, i + k, k) {
-                    Some(end) => (token(i..end), end - i),
-                    None => (stray(i..i + k), k),
+                    Some(end) => (Item::Token, end - i),
+                    None => (Item::Stray, k),
                 }
             }
             '*' | '_' | '~' => {
@@ -122,31 +118,31 @@ fn lex(chars: &[char]) -> (Vec<(Item, ops::Range<usize>)>, Vec<Delim>) {
                 (Item::Delim(delims.len() - 1), k)
             }
             '!' if next == Some('[') => match bracket_token_end(chars, i + 1) {
-                Some(end) => (token(i..end), end - i),
+                Some(end) => (Item::Token, end - i),
                 None => (Item::Text('!'), 1),
             },
             '[' => match bracket_token_end(chars, i) {
-                Some(end) => (token(i..end), end - i),
-                None => (stray(i..i + 1), 1),
+                Some(end) => (Item::Token, end - i),
+                None => (Item::Stray, 1),
             },
-            ']' => (stray(i..i + 1), 1),
+            ']' => (Item::Stray, 1),
             '<' if next.is_some_and(is_html_lead) => {
                 let close = chars[i + 1..]
                     .iter()
                     .position(|&c| c == '<' || c == '>')
                     .filter(|&k| chars[i + 1 + k] == '>');
                 match close {
-                    Some(k) => (token(i..i + k + 2), k + 2),
-                    None => (stray(i..i + 1), 1),
+                    Some(k) => (Item::Token, k + 2),
+                    None => (Item::Stray, 1),
                 }
             }
             '&' => match entity_len(&chars[i..]) {
-                Some(len) => (token(i..i + len), len),
+                Some(len) => (Item::Token, len),
                 None => (Item::Text('&'), 1),
             },
             _ => (Item::Text(c), 1),
         };
-        items.push((item, i..i + len));
+        items.push((item, &chars[i..i + len]));
         i += len;
     }
     (items, delims)
@@ -164,14 +160,15 @@ pub(crate) fn parse(src: &str) -> Paragraph {
         struck: depth[Kind::Struck as usize] > 0,
     };
     let mut runs: Vec<Run> = Vec::new();
-    for (item, _) in items {
+    for (item, source) in items {
         match item {
             Item::Text(c) => {
                 // A soft line break reads as a space; typer wraps text itself.
                 let c = if c == '\n' { ' ' } else { c };
                 push_text_char(&mut runs, c, style(&depth));
             }
-            Item::Token(text) | Item::Stray(text) => {
+            Item::Token | Item::Stray => {
+                let text: String = source.iter().collect();
                 runs.push(Run::verbatim(text, style(&depth)));
             }
             Item::Delim(d) => {
@@ -309,8 +306,8 @@ fn entity_len(chars: &[char]) -> Option<usize> {
 }
 
 /// How style markers are written. Some combinations of overlapping spans are ambiguous with one
-/// encoding but not another (`*a**b*****c**` reads back wrongly, `_a**b**_**c**` doesn't), so the
-/// serializer tries several and keeps the first that round-trips.
+/// encoding but not another (`*a**b*****c**` reads back wrongly, `_a**b**_**c**` doesn't), so
+/// [`super::block`] tries several and keeps the first that round-trips.
 struct Encoding {
     bold: &'static str,
     italic: &'static str,
@@ -359,16 +356,16 @@ pub(crate) fn renderings(paragraph: &Paragraph) -> impl Iterator<Item = String> 
 pub(crate) fn with_strays_as_text(paragraph: &Paragraph) -> Paragraph {
     let mut runs = Vec::new();
     for run in paragraph.runs() {
-        if run.kind == RunKind::Text || run.text == HARD_BREAK {
+        if run.kind == RunKind::Text || run.is_hard_break() {
             runs.push(run.clone());
             continue;
         }
         let chars: Vec<char> = run.text.chars().collect();
-        for (item, range) in lex(&chars).0 {
+        for (item, source) in lex(&chars).0 {
             // The source, not the item: the text of an escape is only its second char.
-            let source: String = chars[range].iter().collect();
+            let source: String = source.iter().collect();
             runs.push(match item {
-                Item::Token(_) if source != HARD_BREAK => Run::verbatim(source, run.style),
+                Item::Token if source != HARD_BREAK => Run::verbatim(source, run.style),
                 _ => Run::text(source.replace('\n', " "), run.style),
             });
         }
@@ -379,7 +376,7 @@ pub(crate) fn with_strays_as_text(paragraph: &Paragraph) -> Paragraph {
 /// A copy with every token as ordinary text.
 pub(crate) fn with_tokens_as_text(paragraph: &Paragraph) -> Paragraph {
     Paragraph::from_runs(paragraph.runs().iter().map(|run| match run.kind {
-        RunKind::Verbatim if run.text != HARD_BREAK => {
+        RunKind::Verbatim if !run.is_hard_break() => {
             Run::text(run.text.replace('\n', " "), run.style)
         }
         _ => run.clone(),
@@ -396,7 +393,7 @@ fn render(paragraph: &Paragraph, encoding: &Encoding) -> String {
         // Whitespace never has a style of its own (see `model`), so markers that open here can
         // go after the run's leading whitespace, where they are followed by non-whitespace.
         let (lead, rest) = match run.kind {
-            RunKind::Verbatim if run.text == HARD_BREAK => (run.text.as_str(), ""),
+            RunKind::Verbatim if run.is_hard_break() => (run.text.as_str(), ""),
             RunKind::Verbatim => ("", run.text.as_str()),
             RunKind::Text => run
                 .text

@@ -4,7 +4,7 @@
 //! exactly:
 //!
 //! - no empty runs, and adjacent runs with the same kind and style are merged (except hard
-//!   breaks, and tokens that merged would read as one);
+//!   breaks, and tokens that would read as a hard break if merged);
 //! - whitespace never carries a style of its own. A whitespace character has a flag (bold, italic,
 //!   struck) only when the nearest non-whitespace on *both* sides has it. So styled spans never
 //!   start or end with whitespace, and whitespace between two struck words is struck, merging the
@@ -71,6 +71,10 @@ impl Run {
             text: text.into(),
             style,
         }
+    }
+
+    pub(crate) fn is_hard_break(&self) -> bool {
+        self.kind == RunKind::Verbatim && self.text == HARD_BREAK
     }
 }
 
@@ -314,7 +318,7 @@ fn to_cells(runs: &[Run]) -> Vec<Cell> {
     for (id, run) in (0u32..).zip(runs) {
         let kind = match run.kind {
             RunKind::Text => CellKind::Text,
-            RunKind::Verbatim if run.text == HARD_BREAK => CellKind::HardBreak(id),
+            RunKind::Verbatim if run.is_hard_break() => CellKind::HardBreak(id),
             RunKind::Verbatim => CellKind::Token(id),
         };
         cells.extend(run.text.chars().map(|ch| Cell {
