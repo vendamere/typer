@@ -12,9 +12,10 @@
 use std::time::Duration;
 
 use leptos::{ev, html, prelude::*};
-use typer_core::{Document, InputEvent, Mode};
+use typer_core::{InputEvent, Mode};
 use web_sys::{CompositionEvent, KeyboardEvent};
 
+use crate::autosave::SaveState;
 use crate::keys::{self, Action, Platform, Press};
 use crate::render;
 use crate::selection::{self, Selected};
@@ -51,10 +52,15 @@ struct Controller {
     sink: NodeRef<html::Input>,
     sheet: NodeRef<html::Div>,
     platform: Platform,
+    /// Viewing: nothing can change the document, and only paging does anything.
+    read_only: Signal<bool>,
 }
 
 impl Controller {
     fn apply(self, event: InputEvent) {
+        if self.read_only.get_untracked() {
+            return;
+        }
         let wrote = self
             .session
             .try_update(|s| s.apply(event))
@@ -161,10 +167,38 @@ impl Controller {
         self.sync_sink();
     }
 
+    /// While viewing, the arrows page and nothing else happens: a key pressed by accident
+    /// can't change anything. Browser shortcuts stay blocked as when writing.
+    fn keydown_viewing(self, ev: &KeyboardEvent, key: &str) {
+        match self.action(ev, key) {
+            Action::Flip(direction) => {
+                ev.prevent_default();
+                self.session.update(|s| s.flip(direction));
+            }
+            Action::Blocked => ev.prevent_default(),
+            _ => {}
+        }
+    }
+
+    fn action(self, ev: &KeyboardEvent, key: &str) -> Action {
+        let press = Press {
+            key,
+            meta: ev.meta_key(),
+            ctrl: ev.ctrl_key(),
+            alt: ev.alt_key(),
+            shift: ev.shift_key(),
+        };
+        keys::action(press, self.platform)
+    }
+
     fn keydown(self, ev: KeyboardEvent) {
         // The button can't be down for a drag any more: a context menu can swallow its release.
         self.mouse_down.set_value(false);
         let key = ev.key();
+        if self.read_only.get_untracked() {
+            self.keydown_viewing(&ev, &key);
+            return;
+        }
         if ev.is_composing() || ev.key_code() == KEY_CODE_COMPOSING {
             // The key belongs to the input method, including an Enter or Esc that ends it, and
             // the accent menu's own keys (an engine may send the held letter's repeats this way
@@ -182,16 +216,7 @@ impl Controller {
             self.focus_sink();
             return;
         }
-        let action = keys::action(
-            Press {
-                key: &key,
-                meta: ev.meta_key(),
-                ctrl: ev.ctrl_key(),
-                alt: ev.alt_key(),
-                shift: ev.shift_key(),
-            },
-            self.platform,
-        );
+        let action = self.action(&ev, &key);
         if action == Action::Ignore {
             return;
         }
@@ -425,12 +450,19 @@ fn has_focus(sink: &web_sys::HtmlInputElement) -> bool {
     document().active_element().as_ref() == Some(sink.as_ref())
 }
 
-/// The writing screen for one document.
+/// The screen for one document: writing, or viewing when `read_only`. `banner` is shown above
+/// the status line (view-only and conflict notices); `save` and `name` are shown in it.
 #[component]
-pub fn Writer(doc: Document) -> impl IntoView {
+pub fn Writer(
+    session: RwSignal<Session>,
+    #[prop(into, default = Signal::stored(false))] read_only: Signal<bool>,
+    #[prop(into, default = Signal::stored(SaveState::NotSaved))] save: Signal<SaveState>,
+    #[prop(optional)] name: Option<String>,
+    #[prop(optional, into)] banner: Option<ViewFn>,
+) -> impl IntoView {
     let user_agent = window().navigator().user_agent().unwrap_or_default();
     let controller = Controller {
-        session: RwSignal::new(Session::new(doc, COLUMNS, LINES_PER_PAGE)),
+        session,
         writing: RwSignal::new(false),
         pause: StoredValue::new(None),
         composition: StoredValue::new(None),
@@ -439,6 +471,7 @@ pub fn Writer(doc: Document) -> impl IntoView {
         sink: NodeRef::new(),
         sheet: NodeRef::new(),
         platform: Platform::from_user_agent(&user_agent),
+        read_only,
     };
     let Controller {
         session,
@@ -504,6 +537,10 @@ pub fn Writer(doc: Document) -> impl IntoView {
         })
     });
     let cursor_view = move || {
+        // Nothing is typed while viewing, so there is no cursor.
+        if read_only.get() {
+            return None;
+        }
         cursor.get().map(|(row, column, bold, italic, strike)| {
             view! {
                 <div
@@ -542,6 +579,7 @@ pub fn Writer(doc: Document) -> impl IntoView {
                 {cursor_view}
                 // It follows the cursor, because the system opens the accent menu, emoji picker
                 // and input-method windows at the caret of the focused input.
+                <Show when=move || !read_only.get()>
                 <input
                     class="sink"
                     node_ref=sink
@@ -556,8 +594,10 @@ pub fn Writer(doc: Document) -> impl IntoView {
                     on:compositionstart=move |_| controller.compositionstart()
                     on:compositionend=move |ev| controller.compositionend(ev)
                 />
+                </Show>
             </div>
-            <StatusLine session=session writing=writing />
+            {banner.map(|banner| view! { <div class="banner">{move || banner.run()}</div> })}
+            <StatusLine session=session writing=writing save=save name=name />
         </main>
     }
 }

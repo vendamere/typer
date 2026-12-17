@@ -24,6 +24,9 @@ pub struct Session {
     swallow_repeat: bool,
     /// The letter just typed is being held, so the accent menu is probably open.
     accent_menu: bool,
+    /// Counts changes to the document, so autosave can tell whether there is anything to save
+    /// without comparing documents.
+    revision: u64,
 }
 
 impl Session {
@@ -35,6 +38,7 @@ impl Session {
             view: View::Live,
             swallow_repeat: false,
             accent_menu: false,
+            revision: 0,
         }
     }
 
@@ -44,6 +48,28 @@ impl Session {
 
     pub fn layout(&self) -> &Layout {
         &self.layout
+    }
+
+    /// Goes up by one with every change to the document.
+    pub fn revision(&self) -> u64 {
+        self.revision
+    }
+
+    /// Replaces the whole document (a newer version was loaded), with a new editor and a full
+    /// layout. The page being looked at stays if it still exists, so a viewer paging through
+    /// isn't sent to the end by every save made elsewhere. Anything pending (a strike command,
+    /// bold or italic) is dropped.
+    pub fn replace_document(&mut self, doc: Document) {
+        let (columns, lines_per_page) = (self.layout.columns, self.layout.lines_per_page);
+        let view = self.view;
+        let revision = self.revision + 1;
+        *self = Session::new(doc, columns, lines_per_page);
+        self.revision = revision;
+        if let View::Page(page) = view
+            && page < self.layout.page_count()
+        {
+            self.view = view;
+        }
     }
 
     /// The range of a large strike waiting to be confirmed.
@@ -84,6 +110,7 @@ impl Session {
             && self.editor.backspace_removes_whitespace();
         let changed = self.editor.handle(event);
         if changed {
+            self.revision += 1;
             self.layout.update(self.editor.document());
         }
 
@@ -530,5 +557,44 @@ mod tests {
         assert_eq!(s.words(), 3);
         command(&mut s, "w");
         assert_eq!(s.words(), 2);
+    }
+
+    #[test]
+    fn the_revision_counts_changes_to_the_document() {
+        let mut s = session(0);
+        assert_eq!(s.revision(), 0);
+        text(&mut s, "a");
+        assert_eq!(s.revision(), 1);
+        s.apply(InputEvent::ToggleBold);
+        s.apply(InputEvent::Esc);
+        s.apply(InputEvent::OtherKey);
+        s.flip(Flip::Back);
+        assert_eq!(
+            s.revision(),
+            1,
+            "nothing that leaves the document alone counts"
+        );
+        command(&mut s, "w");
+        assert_eq!(s.revision(), 2, "a strike counts");
+    }
+
+    #[test]
+    fn replacing_the_document_keeps_the_page_in_view() {
+        let mut s = session(40);
+        s.flip(Flip::Back);
+        s.flip(Flip::Back);
+        let page = s.page_number();
+        let before = s.revision();
+        let mut longer = s.editor().document().clone();
+        longer
+            .blocks
+            .push(typer_core::Block::Paragraph(typer_core::Paragraph::new()));
+        s.replace_document(longer);
+        assert_eq!(s.page_number(), page);
+        assert!(!s.is_live());
+        assert_eq!(s.revision(), before + 1);
+
+        s.replace_document(session(1).editor().document().clone());
+        assert!(s.is_live(), "the page no longer exists");
     }
 }

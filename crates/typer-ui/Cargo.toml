@@ -10,11 +10,18 @@ publish.workspace = true
 typer-core.workspace = true
 leptos.workspace = true
 wasm-bindgen.workspace = true
+wasm-bindgen-futures.workspace = true
+js-sys.workspace = true
 console_error_panic_hook.workspace = true
+serde.workspace = true
+serde_json.workspace = true
 web-sys = { workspace = true, features = [
+    "BeforeUnloadEvent",
     "CompositionEvent",
     "Document",
     "Element",
+    "Headers",
+    "History",
     "HtmlElement",
     "HtmlInputElement",
     "InputEvent",
@@ -24,17 +31,21 @@ web-sys = { workspace = true, features = [
     "Node",
     "NodeList",
     "Range",
+    "Request",
+    "RequestCache",
+    "RequestInit",
+    "Response",
     "Selection",
+    "Storage",
     "Window",
 ] }
 
 [target.'cfg(target_arch = "wasm32")'.dev-dependencies]
-js-sys.workspace = true
-wasm-bindgen-futures.workspace = true
 wasm-bindgen-test.workspace = true
 web-sys = { workspace = true, features = [
     "CompositionEventInit",
     "EventInit",
+    "HtmlButtonElement",
     "InputEventInit",
     "KeyboardEventInit",
 ] }
