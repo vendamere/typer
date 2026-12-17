@@ -33,8 +33,12 @@ use tower_http::services::{ServeDir, ServeFile};
 use typer_core::{Document, format};
 use typer_store::{DocId, DocumentStore, LeaseToken, Leases, StoreError, UserId, Version};
 
-/// The largest request body accepted. Axum's default of 2 MB is only some 350,000 words.
-pub const MAX_BODY: usize = 64 * 1024 * 1024;
+/// One mebibyte: about 175,000 words of English prose, at some 6 bytes a word with its space.
+const MIB: usize = 1 << 20;
+
+/// The largest request body accepted, about 11 million words. Axum's default of 2 MiB is only
+/// some 350,000.
+pub const MAX_BODY: usize = 64 * MIB;
 
 /// The header that carries a lease token.
 pub const LEASE_HEADER: HeaderName = HeaderName::from_static("typer-lease");
