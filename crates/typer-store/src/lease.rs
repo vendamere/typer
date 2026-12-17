@@ -40,8 +40,7 @@ impl LeaseToken {
 
     /// A token as `as_str` writes it, or `None` if `s` can't be one.
     pub fn parse(s: &str) -> Option<LeaseToken> {
-        let valid = s.len() == 32 && s.bytes().all(|b| matches!(b, b'0'..=b'9' | b'a'..=b'f'));
-        valid.then(|| LeaseToken(s.to_owned()))
+        crate::is_lower_hex(s, 32).then(|| LeaseToken(s.to_owned()))
     }
 
     pub fn as_str(&self) -> &str {
@@ -100,7 +99,7 @@ impl Leases {
         take_over: bool,
         now: Instant,
     ) -> Result<LeaseToken, Leased> {
-        let mut held = self.lock();
+        let mut held = crate::lock(&self.held);
         // A lapsed lease left in the map behaves exactly as a free one (its holder can claim it
         // back either way), so dropping them only keeps the map small.
         held.retain(|_, h| !self.lapsed(h, now));
@@ -123,7 +122,7 @@ impl Leases {
 
     /// Gives up the lease, if `token` holds it.
     pub fn release(&self, user: &UserId, id: &DocId, token: &LeaseToken) {
-        let mut held = self.lock();
+        let mut held = crate::lock(&self.held);
         let key = (user.clone(), id.clone());
         if held.get(&key).is_some_and(|h| h.token == *token) {
             held.remove(&key);
@@ -132,13 +131,6 @@ impl Leases {
 
     fn lapsed(&self, held: &Held, now: Instant) -> bool {
         now.saturating_duration_since(held.renewed) > self.ttl
-    }
-
-    fn lock(&self) -> std::sync::MutexGuard<'_, HashMap<(UserId, DocId), Held>> {
-        // Every update leaves the map consistent, so a panic elsewhere can't corrupt it.
-        self.held
-            .lock()
-            .unwrap_or_else(|poisoned| poisoned.into_inner())
     }
 }
 

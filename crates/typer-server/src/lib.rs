@@ -74,6 +74,21 @@ impl<S: Send + Sync> FromRequestParts<S> for User {
     }
 }
 
+/// The document named by the `{id}` path segment. Taking it as a `DocId` rather than a string
+/// means no route can skip the name check, which is what keeps paths inside the user's folder.
+struct DocPath(DocId);
+
+impl<S: Send + Sync> FromRequestParts<S> for DocPath {
+    type Rejection = Response;
+
+    async fn from_request_parts(parts: &mut Parts, state: &S) -> Result<DocPath, Response> {
+        let UrlPath(id) = UrlPath::<String>::from_request_parts(parts, state)
+            .await
+            .map_err(IntoResponse::into_response)?;
+        doc_id(id).map(DocPath).map_err(IntoResponse::into_response)
+    }
+}
+
 #[derive(Serialize)]
 struct DocEntry {
     id: String,
@@ -139,10 +154,9 @@ async fn create(
 async fn load(
     State(state): State<AppState>,
     User(user): User,
-    UrlPath(id): UrlPath<String>,
+    DocPath(id): DocPath,
     headers: HeaderMap,
 ) -> Result<Response, ApiError> {
-    let id = doc_id(id)?;
     let loaded = {
         let id = id.clone();
         blocking(move || state.store.load(&user, &id)).await?
@@ -150,11 +164,18 @@ async fn load(
     if none_match(&headers, &loaded.version) {
         return Ok((StatusCode::NOT_MODIFIED, etag(&loaded.version)).into_response());
     }
-    let body = json!({
-        "id": id.as_str(),
-        "content": loaded.text,
-        "version": loaded.version.as_str(),
-    });
+    // A struct of borrows, unlike `json!`, serializes the text without copying it first.
+    #[derive(Serialize)]
+    struct Body<'a> {
+        id: &'a str,
+        content: &'a str,
+        version: &'a str,
+    }
+    let body = Body {
+        id: id.as_str(),
+        content: &loaded.text,
+        version: loaded.version.as_str(),
+    };
     Ok((etag(&loaded.version), Json(body)).into_response())
 }
 
@@ -163,11 +184,10 @@ async fn load(
 async fn save(
     State(state): State<AppState>,
     User(user): User,
-    UrlPath(id): UrlPath<String>,
+    DocPath(id): DocPath,
     headers: HeaderMap,
     Json(request): Json<SaveRequest>,
 ) -> Result<Response, ApiError> {
-    let id = doc_id(id)?;
     let expected = if_match(&headers)?;
     let lease = lease_header(&headers)?;
     let doc = parse(&request.content)?;
@@ -185,10 +205,9 @@ async fn save(
 async fn claim_lease(
     State(state): State<AppState>,
     User(user): User,
-    UrlPath(id): UrlPath<String>,
+    DocPath(id): DocPath,
     request: Option<Json<LeaseRequest>>,
 ) -> Result<Response, ApiError> {
-    let id = doc_id(id)?;
     let request = request.map(|Json(r)| r).unwrap_or_default();
     let token = request
         .lease
@@ -209,10 +228,9 @@ async fn claim_lease(
 async fn release_lease(
     State(state): State<AppState>,
     User(user): User,
-    UrlPath(id): UrlPath<String>,
+    DocPath(id): DocPath,
     headers: HeaderMap,
 ) -> Result<Response, ApiError> {
-    let id = doc_id(id)?;
     let lease = lease_header(&headers)?;
     state.leases.release(&user, &id, &lease);
     Ok(StatusCode::NO_CONTENT.into_response())
@@ -245,10 +263,17 @@ async fn blocking<T: Send + 'static>(
         .map_err(ApiError::from)
 }
 
-fn etag(version: &Version) -> [(header::HeaderName, HeaderValue); 1] {
+fn etag(version: &Version) -> [(HeaderName, HeaderValue); 1] {
     let value = HeaderValue::from_str(&format!("\"{version}\""))
         .expect("a version is hex, so it is a valid header value");
     [(header::ETAG, value)]
+}
+
+/// An entity tag without its quotes (if it has them).
+fn unquote(tag: &str) -> &str {
+    tag.strip_prefix('"')
+        .and_then(|t| t.strip_suffix('"'))
+        .unwrap_or(tag)
 }
 
 /// The version a save is based on, from `If-Match`. Only a single version is accepted: a list
@@ -258,11 +283,7 @@ fn if_match(headers: &HeaderMap) -> Result<Version, ApiError> {
         .get(header::IF_MATCH)
         .ok_or(ApiError::PreconditionRequired)?;
     let value = value.to_str().map_err(|_| ApiError::BadVersion)?.trim();
-    let tag = value
-        .strip_prefix('"')
-        .and_then(|v| v.strip_suffix('"'))
-        .unwrap_or(value);
-    Version::parse(tag).ok_or(ApiError::BadVersion)
+    Version::parse(unquote(value)).ok_or(ApiError::BadVersion)
 }
 
 /// Whether `If-None-Match` lists `current` (or is `*`), so the client already has it.
@@ -274,11 +295,7 @@ fn none_match(headers: &HeaderMap, current: &Version) -> bool {
         return false;
     };
     value.split(',').map(str::trim).any(|tag| {
-        let tag = tag.strip_prefix("W/").unwrap_or(tag);
-        let tag = tag
-            .strip_prefix('"')
-            .and_then(|t| t.strip_suffix('"'))
-            .unwrap_or(tag);
+        let tag = unquote(tag.strip_prefix("W/").unwrap_or(tag));
         tag == "*" || tag == current.as_str()
     })
 }
@@ -286,12 +303,11 @@ fn none_match(headers: &HeaderMap, current: &Version) -> bool {
 enum ApiError {
     InvalidId(String),
     NotFound(&'static str),
-    AlreadyExists,
-    Conflict(Version),
+    /// A store call failed; its message is the store's own.
+    Store(StoreError),
     PreconditionRequired,
     BadVersion,
     InvalidDocument(String),
-    NotText,
     /// Someone else is writing the document.
     Leased,
     /// The save's lease was taken over by someone else.
@@ -303,33 +319,36 @@ enum ApiError {
 
 impl From<StoreError> for ApiError {
     fn from(error: StoreError) -> ApiError {
-        match error {
-            StoreError::NotFound => ApiError::NotFound("no such document"),
-            StoreError::AlreadyExists => ApiError::AlreadyExists,
-            StoreError::Conflict { current } => ApiError::Conflict(current),
-            StoreError::NotText => ApiError::NotText,
-            StoreError::Io(error) => ApiError::Internal(error.to_string()),
-        }
+        ApiError::Store(error)
     }
 }
 
 impl IntoResponse for ApiError {
     fn into_response(self) -> Response {
+        let internal = |message: &dyn std::fmt::Display| {
+            eprintln!("typer: internal error: {message}");
+            (
+                StatusCode::INTERNAL_SERVER_ERROR,
+                "internal",
+                "internal error".to_owned(),
+            )
+        };
         let (status, code, message) = match &self {
             ApiError::InvalidId(message) => {
                 (StatusCode::BAD_REQUEST, "invalid_id", message.clone())
             }
             ApiError::NotFound(message) => (StatusCode::NOT_FOUND, "not_found", (*message).into()),
-            ApiError::AlreadyExists => (
-                StatusCode::CONFLICT,
-                "already_exists",
-                "a document with that name already exists".into(),
-            ),
-            ApiError::Conflict(_) => (
-                StatusCode::CONFLICT,
-                "conflict",
-                "the document changed elsewhere".into(),
-            ),
+            ApiError::Store(StoreError::Io(error)) => internal(error),
+            ApiError::Store(error) => {
+                let (status, code) = match error {
+                    StoreError::NotFound => (StatusCode::NOT_FOUND, "not_found"),
+                    StoreError::AlreadyExists => (StatusCode::CONFLICT, "already_exists"),
+                    StoreError::Conflict { .. } => (StatusCode::CONFLICT, "conflict"),
+                    StoreError::NotText => (StatusCode::UNPROCESSABLE_ENTITY, "not_text"),
+                    StoreError::Io(_) => unreachable!("handled above"),
+                };
+                (status, code, error.to_string())
+            }
             ApiError::PreconditionRequired => (
                 StatusCode::PRECONDITION_REQUIRED,
                 "precondition_required",
@@ -344,11 +363,6 @@ impl IntoResponse for ApiError {
                 StatusCode::UNPROCESSABLE_ENTITY,
                 "invalid_document",
                 message.clone(),
-            ),
-            ApiError::NotText => (
-                StatusCode::UNPROCESSABLE_ENTITY,
-                "not_text",
-                "the file isn't UTF-8 text".into(),
             ),
             ApiError::Leased => (
                 StatusCode::CONFLICT,
@@ -370,17 +384,10 @@ impl IntoResponse for ApiError {
                 "bad_lease",
                 "not a lease token".into(),
             ),
-            ApiError::Internal(message) => {
-                eprintln!("typer: internal error: {message}");
-                (
-                    StatusCode::INTERNAL_SERVER_ERROR,
-                    "internal",
-                    "internal error".into(),
-                )
-            }
+            ApiError::Internal(message) => internal(message),
         };
         let mut body = json!({ "error": code, "message": message });
-        if let ApiError::Conflict(current) = &self {
+        if let ApiError::Store(StoreError::Conflict { current }) = &self {
             body["version"] = current.as_str().into();
             return (status, etag(current), Json(body)).into_response();
         }

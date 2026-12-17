@@ -5,7 +5,12 @@
 //! trait. A save names the version it was based on and is refused if the stored document has
 //! changed since, whoever changed it.
 
-use std::{fmt, io, time::SystemTime};
+use std::{
+    fmt::{self, Write as _},
+    io,
+    sync::{Mutex, MutexGuard},
+    time::SystemTime,
+};
 
 use sha2::{Digest, Sha256};
 use typer_core::Document;
@@ -132,15 +137,14 @@ impl Version {
         let digest = Sha256::digest(bytes);
         let mut hex = String::with_capacity(digest.len() * 2);
         for byte in digest {
-            hex.push_str(&format!("{byte:02x}"));
+            write!(hex, "{byte:02x}").expect("writing to a String can't fail");
         }
         Version(hex)
     }
 
     /// A version as `as_str` writes it, or `None` if `hex` can't be one.
     pub fn parse(hex: &str) -> Option<Version> {
-        let valid = hex.len() == 64 && hex.bytes().all(|b| matches!(b, b'0'..=b'9' | b'a'..=b'f'));
-        valid.then(|| Version(hex.to_owned()))
+        is_lower_hex(hex, 64).then(|| Version(hex.to_owned()))
     }
 
     pub fn as_str(&self) -> &str {
@@ -152,6 +156,19 @@ impl fmt::Display for Version {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         f.write_str(&self.0)
     }
+}
+
+/// Whether `s` is exactly `len` lowercase hex digits.
+fn is_lower_hex(s: &str, len: usize) -> bool {
+    s.len() == len && s.bytes().all(|b| matches!(b, b'0'..=b'9' | b'a'..=b'f'))
+}
+
+/// Locks a mutex, ignoring poisoning: every holder leaves what it guards consistent, so a
+/// panic elsewhere can't have corrupted it.
+fn lock<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
+    mutex
+        .lock()
+        .unwrap_or_else(|poisoned| poisoned.into_inner())
 }
 
 /// A document in a listing.

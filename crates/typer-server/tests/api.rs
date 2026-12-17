@@ -44,6 +44,11 @@ impl Server {
         self.dir.path().join(format!("data/default/{id}.typer"))
     }
 
+    /// The document's file, as stored.
+    fn read(&self, id: &str) -> String {
+        fs::read_to_string(self.file(id)).unwrap()
+    }
+
     async fn send(&self, request: Request<Body>) -> Response {
         self.app.clone().oneshot(request).await.unwrap()
     }
@@ -55,6 +60,12 @@ impl Server {
 
     async fn create(&self, id: &str) -> Response {
         self.send(json_request(Method::POST, "/api/docs", json!({ "id": id })))
+            .await
+    }
+
+    async fn create_with(&self, id: &str, content: &str) -> Response {
+        let body = json!({ "id": id, "content": content });
+        self.send(json_request(Method::POST, "/api/docs", body))
             .await
     }
 
@@ -93,6 +104,25 @@ impl Server {
         assert_eq!(response.status(), StatusCode::CREATED);
         etag(&response)
     }
+
+    async fn claim(&self, id: &str, body: Value) -> Response {
+        self.send(json_request(
+            Method::POST,
+            &format!("/api/docs/{id}/lease"),
+            body,
+        ))
+        .await
+    }
+
+    async fn release(&self, id: &str, lease: &str) -> Response {
+        self.send(
+            Request::delete(format!("/api/docs/{id}/lease"))
+                .header(LEASE_HEADER, lease)
+                .body(Body::empty())
+                .unwrap(),
+        )
+        .await
+    }
 }
 
 fn json_request(method: Method, uri: &str, body: Value) -> Request<Body> {
@@ -125,6 +155,17 @@ async fn json(response: Response) -> Value {
     serde_json::from_slice(&body(response).await).unwrap()
 }
 
+/// Checks that `response` is the API error `code`, with `status`.
+async fn assert_error(response: Response, status: StatusCode, code: &str) {
+    assert_eq!(response.status(), status, "{code}");
+    assert_eq!(json(response).await["error"], code);
+}
+
+/// A version from a response body, quoted as in an ETag.
+fn quoted(version: &Value) -> String {
+    format!("\"{}\"", version.as_str().unwrap())
+}
+
 #[tokio::test]
 async fn a_new_server_lists_no_documents() {
     let server = Server::new();
@@ -141,7 +182,7 @@ async fn a_created_document_is_listed_and_fetched() {
     let tag = etag(&response);
     let created = json(response).await;
     assert_eq!(created["id"], "Chapter 1");
-    assert_eq!(tag, format!("\"{}\"", created["version"].as_str().unwrap()));
+    assert_eq!(tag, quoted(&created["version"]));
 
     let list = json(server.get("/api/docs").await).await;
     assert_eq!(list.as_array().unwrap().len(), 1);
@@ -163,8 +204,7 @@ async fn creating_an_existing_document_is_refused() {
     let server = Server::new();
     server.created("draft").await;
     let response = server.create("draft").await;
-    assert_eq!(response.status(), StatusCode::CONFLICT);
-    assert_eq!(json(response).await["error"], "already_exists");
+    assert_error(response, StatusCode::CONFLICT, "already_exists").await;
 }
 
 #[tokio::test]
@@ -183,8 +223,7 @@ async fn names_that_could_escape_the_data_directory_are_refused() {
 async fn a_missing_document_is_not_found() {
     let server = Server::new();
     let response = server.get("/api/docs/nope").await;
-    assert_eq!(response.status(), StatusCode::NOT_FOUND);
-    assert_eq!(json(response).await["error"], "not_found");
+    assert_error(response, StatusCode::NOT_FOUND, "not_found").await;
     let version = "0".repeat(64);
     let response = server.put("nope", Some(&version), "typer 1\n").await;
     assert_eq!(response.status(), StatusCode::NOT_FOUND);
@@ -200,17 +239,11 @@ async fn a_save_from_the_current_version_is_stored() {
     assert_eq!(response.status(), StatusCode::OK);
     let v2 = etag(&response);
     assert_ne!(v1, v2);
-    assert_eq!(
-        v2,
-        format!("\"{}\"", json(response).await["version"].as_str().unwrap())
-    );
+    assert_eq!(v2, quoted(&json(response).await["version"]));
 
     let doc = json(server.get("/api/docs/draft").await).await;
     assert_eq!(doc["content"], "typer 1\nHello *there*\n");
-    assert_eq!(
-        fs::read_to_string(server.file("draft")).unwrap(),
-        "typer 1\nHello *there*\n"
-    );
+    assert_eq!(server.read("draft"), "typer 1\nHello *there*\n");
 }
 
 #[tokio::test]
@@ -234,11 +267,8 @@ async fn a_save_from_an_old_version_is_a_conflict() {
     assert_eq!(etag(&response), v2);
     let error = json(response).await;
     assert_eq!(error["error"], "conflict");
-    assert_eq!(format!("\"{}\"", error["version"].as_str().unwrap()), v2);
-    assert_eq!(
-        fs::read_to_string(server.file("draft")).unwrap(),
-        "typer 1\nfirst\n"
-    );
+    assert_eq!(quoted(&error["version"]), v2);
+    assert_eq!(server.read("draft"), "typer 1\nfirst\n");
 }
 
 #[tokio::test]
@@ -267,8 +297,12 @@ async fn a_save_must_name_a_single_version() {
     let v1 = server.created("draft").await;
 
     let response = server.put("draft", None, "typer 1\nx\n").await;
-    assert_eq!(response.status(), StatusCode::PRECONDITION_REQUIRED);
-    assert_eq!(json(response).await["error"], "precondition_required");
+    assert_error(
+        response,
+        StatusCode::PRECONDITION_REQUIRED,
+        "precondition_required",
+    )
+    .await;
 
     for bad in ["*", "\"abc\"", &format!("{v1}, {v1}")] {
         let response = server.put("draft", Some(bad), "typer 1\nx\n").await;
@@ -282,12 +316,13 @@ async fn a_document_that_does_not_parse_is_not_saved() {
     let server = Server::new();
     let v1 = server.created("draft").await;
     let response = server.put("draft", Some(&v1), "# Markdown\n").await;
-    assert_eq!(response.status(), StatusCode::UNPROCESSABLE_ENTITY);
-    assert_eq!(json(response).await["error"], "invalid_document");
-    assert_eq!(
-        fs::read_to_string(server.file("draft")).unwrap(),
-        "typer 1\n"
-    );
+    assert_error(
+        response,
+        StatusCode::UNPROCESSABLE_ENTITY,
+        "invalid_document",
+    )
+    .await;
+    assert_eq!(server.read("draft"), "typer 1\n");
 }
 
 #[tokio::test]
@@ -307,8 +342,7 @@ async fn a_file_that_is_not_utf8_is_reported() {
     server.created("draft").await;
     fs::write(server.file("draft"), b"typer 1\n\xff\n").unwrap();
     let response = server.get("/api/docs/draft").await;
-    assert_eq!(response.status(), StatusCode::UNPROCESSABLE_ENTITY);
-    assert_eq!(json(response).await["error"], "not_text");
+    assert_error(response, StatusCode::UNPROCESSABLE_ENTITY, "not_text").await;
 }
 
 #[tokio::test]
@@ -370,29 +404,7 @@ async fn the_ui_is_served_for_its_routes() {
 async fn unknown_api_paths_are_json_errors() {
     let server = Server::new();
     let response = server.get("/api/nope").await;
-    assert_eq!(response.status(), StatusCode::NOT_FOUND);
-    assert_eq!(json(response).await["error"], "not_found");
-}
-
-impl Server {
-    async fn claim(&self, id: &str, body: Value) -> Response {
-        self.send(json_request(
-            Method::POST,
-            &format!("/api/docs/{id}/lease"),
-            body,
-        ))
-        .await
-    }
-
-    async fn release(&self, id: &str, lease: &str) -> Response {
-        self.send(
-            Request::delete(format!("/api/docs/{id}/lease"))
-                .header(LEASE_HEADER, lease)
-                .body(Body::empty())
-                .unwrap(),
-        )
-        .await
-    }
+    assert_error(response, StatusCode::NOT_FOUND, "not_found").await;
 }
 
 #[tokio::test]
@@ -410,7 +422,7 @@ async fn a_claimed_lease_comes_with_the_current_version() {
     assert_eq!(etag(&response), v1);
     let lease = json(response).await;
     assert_eq!(lease["lease"].as_str().unwrap().len(), 32);
-    assert_eq!(format!("\"{}\"", lease["version"].as_str().unwrap()), v1);
+    assert_eq!(quoted(&lease["version"]), v1);
 
     let response = server.claim("nope", json!({})).await;
     assert_eq!(response.status(), StatusCode::NOT_FOUND);
@@ -425,13 +437,11 @@ async fn a_second_tab_can_only_view_until_it_takes_over() {
 
     // The other tab is refused the lease, can't save, and can still read.
     let response = server.claim("draft", json!({})).await;
-    assert_eq!(response.status(), StatusCode::CONFLICT);
-    assert_eq!(json(response).await["error"], "leased");
+    assert_error(response, StatusCode::CONFLICT, "leased").await;
     let response = server
         .put_as(Some(OTHER_TAB), "draft", Some(&v1), "typer 1\nstray key\n")
         .await;
-    assert_eq!(response.status(), StatusCode::CONFLICT);
-    assert_eq!(json(response).await["error"], "lease_lost");
+    assert_error(response, StatusCode::CONFLICT, "lease_lost").await;
     assert_eq!(server.get("/api/docs/draft").await.status(), StatusCode::OK);
     let v2 = etag(&server.put("draft", Some(&v1), "typer 1\nmine\n").await);
 
@@ -443,12 +453,8 @@ async fn a_second_tab_can_only_view_until_it_takes_over() {
     let response = server
         .put("draft", Some(&v2), "typer 1\nmine, more\n")
         .await;
-    assert_eq!(response.status(), StatusCode::CONFLICT);
-    assert_eq!(json(response).await["error"], "lease_lost");
-    assert_eq!(
-        fs::read_to_string(server.file("draft")).unwrap(),
-        "typer 1\nmine\n"
-    );
+    assert_error(response, StatusCode::CONFLICT, "lease_lost").await;
+    assert_eq!(server.read("draft"), "typer 1\nmine\n");
     let response = server
         .put_as(Some(OTHER_TAB), "draft", Some(&v2), "typer 1\ntheirs\n")
         .await;
@@ -462,13 +468,16 @@ async fn a_save_needs_a_lease_token() {
     let response = server
         .put_as(None, "draft", Some(&v1), "typer 1\nx\n")
         .await;
-    assert_eq!(response.status(), StatusCode::PRECONDITION_REQUIRED);
-    assert_eq!(json(response).await["error"], "lease_required");
+    assert_error(
+        response,
+        StatusCode::PRECONDITION_REQUIRED,
+        "lease_required",
+    )
+    .await;
     let response = server
         .put_as(Some("not-a-token"), "draft", Some(&v1), "typer 1\nx\n")
         .await;
-    assert_eq!(response.status(), StatusCode::BAD_REQUEST);
-    assert_eq!(json(response).await["error"], "bad_lease");
+    assert_error(response, StatusCode::BAD_REQUEST, "bad_lease").await;
     let response = server.claim("draft", json!({ "lease": "nope" })).await;
     assert_eq!(response.status(), StatusCode::BAD_REQUEST);
 }
@@ -541,24 +550,14 @@ async fn a_holder_coming_back_after_someone_wrote_saves_a_conflict_copy() {
     assert_eq!(etag(&response), v2);
     let offline = "typer 1\nwritten offline\n";
     let response = server.put("draft", Some(&v1), offline).await;
-    assert_eq!(response.status(), StatusCode::CONFLICT);
-    assert_eq!(json(response).await["error"], "conflict");
+    assert_error(response, StatusCode::CONFLICT, "conflict").await;
 
     // ...so it keeps its text as a copy, and both documents are listed.
     let copy = "draft (conflict 2026-12-16 14.03)";
-    let response = server
-        .send(json_request(
-            Method::POST,
-            "/api/docs",
-            json!({ "id": copy, "content": offline }),
-        ))
-        .await;
+    let response = server.create_with(copy, offline).await;
     assert_eq!(response.status(), StatusCode::CREATED);
-    assert_eq!(fs::read_to_string(server.file(copy)).unwrap(), offline);
-    assert_eq!(
-        fs::read_to_string(server.file("draft")).unwrap(),
-        "typer 1\nfrom the phone\n"
-    );
+    assert_eq!(server.read(copy), offline);
+    assert_eq!(server.read("draft"), "typer 1\nfrom the phone\n");
     assert_eq!(
         json(server.get("/api/docs").await)
             .await
@@ -573,26 +572,14 @@ async fn a_holder_coming_back_after_someone_wrote_saves_a_conflict_copy() {
 async fn a_document_can_be_created_with_content() {
     let server = Server::new();
     let content = "typer 1\n    Title\n\nSome *bold* text.\n";
-    let response = server
-        .send(json_request(
-            Method::POST,
-            "/api/docs",
-            json!({ "id": "draft", "content": content }),
-        ))
-        .await;
+    let response = server.create_with("draft", content).await;
     assert_eq!(response.status(), StatusCode::CREATED);
     let tag = etag(&response);
     let doc = json(server.get("/api/docs/draft").await).await;
     assert_eq!(doc["content"], content);
-    assert_eq!(format!("\"{}\"", doc["version"].as_str().unwrap()), tag);
+    assert_eq!(quoted(&doc["version"]), tag);
 
-    let response = server
-        .send(json_request(
-            Method::POST,
-            "/api/docs",
-            json!({ "id": "broken", "content": "# Markdown\n" }),
-        ))
-        .await;
+    let response = server.create_with("broken", "# Markdown\n").await;
     assert_eq!(response.status(), StatusCode::UNPROCESSABLE_ENTITY);
     assert!(!server.file("broken").exists());
 }

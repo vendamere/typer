@@ -2,7 +2,7 @@
 
 use std::{
     fs::{self, File, OpenOptions, Permissions},
-    io::{self, Write},
+    io::{self, Read, Write},
     path::{Path, PathBuf},
     process,
     sync::{
@@ -36,10 +36,6 @@ impl FsStore {
         }
     }
 
-    pub fn root(&self) -> &Path {
-        &self.root
-    }
-
     fn user_dir(&self, user: &UserId) -> PathBuf {
         self.root.join(user.as_str())
     }
@@ -47,13 +43,6 @@ impl FsStore {
     fn path(&self, user: &UserId, id: &DocId) -> PathBuf {
         self.user_dir(user)
             .join(format!("{id}.{}", format::EXTENSION))
-    }
-
-    fn lock(&self) -> std::sync::MutexGuard<'_, ()> {
-        // The lock guards no data, so a panic while it was held leaves nothing inconsistent.
-        self.write_lock
-            .lock()
-            .unwrap_or_else(|poisoned| poisoned.into_inner())
     }
 }
 
@@ -64,13 +53,14 @@ impl DocumentStore for FsStore {
             Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(Vec::new()),
             Err(error) => return Err(StoreError::Io(error)),
         };
+        let suffix = format!(".{}", format::EXTENSION);
         let mut docs = Vec::new();
         for entry in entries {
             let entry = entry?;
             let name = entry.file_name();
             let Some(id) = name
                 .to_str()
-                .and_then(|name| name.strip_suffix(&format!(".{}", format::EXTENSION)))
+                .and_then(|name| name.strip_suffix(&suffix))
                 .and_then(|stem| DocId::new(stem).ok())
             else {
                 continue;
@@ -93,7 +83,7 @@ impl DocumentStore for FsStore {
     fn create(&self, user: &UserId, id: &DocId, doc: &Document) -> Result<Version, StoreError> {
         let text = format::serialize(doc);
         let path = self.path(user, id);
-        let _guard = self.lock();
+        let _guard = crate::lock(&self.write_lock);
         fs::create_dir_all(self.user_dir(user))?;
         if fs::symlink_metadata(&path).is_ok() {
             return Err(StoreError::AlreadyExists);
@@ -118,14 +108,18 @@ impl DocumentStore for FsStore {
     ) -> Result<Version, StoreError> {
         let text = format::serialize(doc);
         let path = self.path(user, id);
-        let _guard = self.lock();
+        let _guard = crate::lock(&self.write_lock);
         // Write next to the file a symlink points at, so the link stays a link.
         let target = if fs::symlink_metadata(&path)?.is_symlink() {
             fs::canonicalize(&path)?
         } else {
             path
         };
-        let current = fs::read(&target)?;
+        let mut file = File::open(&target)?;
+        let mut current = Vec::new();
+        file.read_to_end(&mut current)?;
+        let permissions = file.metadata()?.permissions();
+        drop(file);
         let current_version = Version::of(&current);
         if current_version != *expected {
             return Err(StoreError::Conflict {
@@ -135,7 +129,6 @@ impl DocumentStore for FsStore {
         if current == text.as_bytes() {
             return Ok(current_version);
         }
-        let permissions = fs::metadata(&target)?.permissions();
         write_atomically(&target, text.as_bytes(), Some(permissions))?;
         Ok(Version::of(text.as_bytes()))
     }
@@ -232,6 +225,11 @@ mod tests {
         names
     }
 
+    /// The stored text of the default user's document `name`.
+    fn text(store: &FsStore, name: &str) -> String {
+        store.load(&user(), &id(name)).unwrap().text
+    }
+
     #[test]
     fn a_created_document_loads_with_its_version() {
         let (_dir, store) = store();
@@ -250,8 +248,7 @@ mod tests {
             store.create(&user(), &id("draft"), &doc("second")),
             Err(StoreError::AlreadyExists)
         ));
-        let loaded = store.load(&user(), &id("draft")).unwrap();
-        assert!(loaded.text.contains("first"));
+        assert!(text(&store, "draft").contains("first"));
     }
 
     #[test]
@@ -275,13 +272,7 @@ mod tests {
             Err(StoreError::Conflict { current }) => assert_eq!(current, v2),
             other => panic!("expected a conflict, got {other:?}"),
         }
-        assert!(
-            store
-                .load(&user(), &id("draft"))
-                .unwrap()
-                .text
-                .contains("two")
-        );
+        assert!(text(&store, "draft").contains("two"));
     }
 
     #[test]
@@ -297,13 +288,7 @@ mod tests {
             store.save(&user(), &id("draft"), &doc("two"), &v1),
             Err(StoreError::Conflict { .. })
         ));
-        assert!(
-            store
-                .load(&user(), &id("draft"))
-                .unwrap()
-                .text
-                .contains("edited elsewhere")
-        );
+        assert!(text(&store, "draft").contains("edited elsewhere"));
     }
 
     #[test]
@@ -367,10 +352,7 @@ mod tests {
         let (_dir, store) = store();
         store.create(&user(), &id("draft"), &doc("x")).unwrap();
         fs::write(store.path(&user(), &id("draft")), "# Markdown\n").unwrap();
-        assert_eq!(
-            store.load(&user(), &id("draft")).unwrap().text,
-            "# Markdown\n"
-        );
+        assert_eq!(text(&store, "draft"), "# Markdown\n");
     }
 
     #[test]
@@ -404,13 +386,7 @@ mod tests {
             Err(StoreError::NotFound)
         ));
         store.create(&other, &id("draft"), &doc("theirs")).unwrap();
-        assert!(
-            store
-                .load(&user(), &id("draft"))
-                .unwrap()
-                .text
-                .contains("mine")
-        );
+        assert!(text(&store, "draft").contains("mine"));
     }
 
     #[cfg(unix)]
