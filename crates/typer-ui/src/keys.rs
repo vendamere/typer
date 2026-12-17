@@ -95,6 +95,7 @@ pub fn action(press: Press<'_>, platform: Platform) -> Action {
         shift,
     } = press;
     let mac = platform == Platform::Mac;
+    let modified = meta || ctrl || alt;
 
     if MODIFIERS.contains(&key) {
         return Action::Ignore;
@@ -109,25 +110,19 @@ pub fn action(press: Press<'_>, platform: Platform) -> Action {
             };
             return if word {
                 Action::StrikeSelectionOr(InputEvent::StrikeWord)
-            } else if meta || ctrl || alt {
+            } else if modified {
                 // In particular Cmd+Backspace: striking a paragraph takes a deliberate `Esc p`.
                 Action::Blocked
             } else {
                 Action::StrikeSelectionOr(InputEvent::Backspace)
             };
         }
-        "Enter" | "Delete" => {
-            return if meta || ctrl || alt {
-                Action::Blocked
-            } else if key == "Enter" {
-                Action::StrikeSelectionOr(InputEvent::Enter)
-            } else {
-                Action::StrikeSelectionOr(InputEvent::OtherKey)
-            };
-        }
-        "Tab" if !(meta || ctrl || alt || shift) => return Action::Edit(InputEvent::Tab),
-        "ArrowLeft" if !(meta || ctrl || alt || shift) => return Action::Flip(Flip::Back),
-        "ArrowRight" if !(meta || ctrl || alt || shift) => return Action::Flip(Flip::Forward),
+        "Enter" | "Delete" if modified => return Action::Blocked,
+        "Enter" => return Action::StrikeSelectionOr(InputEvent::Enter),
+        "Delete" => return Action::StrikeSelectionOr(InputEvent::OtherKey),
+        "Tab" if !(modified || shift) => return Action::Edit(InputEvent::Tab),
+        "ArrowLeft" if !(modified || shift) => return Action::Flip(Flip::Back),
+        "ArrowRight" if !(modified || shift) => return Action::Flip(Flip::Forward),
         _ if BLOCKED_KEYS.contains(&key) => return Action::Blocked,
         _ => {}
     }

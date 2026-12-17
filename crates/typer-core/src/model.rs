@@ -189,11 +189,11 @@ impl Paragraph {
             .last()
             .filter(|run| run.kind == RunKind::Text)
             .and_then(|run| run.text.graphemes(true).next_back())
-            .is_some_and(|last| last.chars().all(char::is_whitespace))
+            .is_some_and(is_whitespace_cluster)
     }
 
-    /// Takes out the last whitespace char of text ending in whitespace: with an empty
-    /// paragraph's break, the only thing ever removed. Returns whether there was one.
+    /// Removes the last char if the paragraph ends in whitespace, and returns whether it did.
+    /// Apart from the break before an empty paragraph, nothing else is ever removed.
     pub(crate) fn pop_whitespace(&mut self) -> bool {
         if !self.ends_in_whitespace() {
             return false;
@@ -352,6 +352,11 @@ pub(crate) fn all_struck(units: &[Unit]) -> bool {
     units.iter().all(|u| u.ws || u.struck)
 }
 
+/// True if a grapheme cluster counts as whitespace: all of it has to be.
+pub(crate) fn is_whitespace_cluster(grapheme: &str) -> bool {
+    grapheme.chars().all(char::is_whitespace)
+}
+
 /// The non-whitespace units that overlap `range` (char offsets): what a strike of it covers.
 fn strikeable(units: &[Unit], range: ops::Range<usize>) -> impl Iterator<Item = &Unit> {
     units
@@ -407,7 +412,7 @@ fn units_of(cells: &[Cell]) -> Vec<Unit> {
             let mut offset = start;
             for grapheme in text.graphemes(true) {
                 let end = offset + grapheme.chars().count();
-                let ws = grapheme.chars().all(char::is_whitespace);
+                let ws = is_whitespace_cluster(grapheme);
                 units.push(Unit {
                     start: offset,
                     end,
@@ -451,6 +456,14 @@ impl Block {
         match self {
             Block::Paragraph(p) => Some(p),
             Block::Verbatim(_) => None,
+        }
+    }
+
+    /// The block's characters, as offsets in a [`Pos`] count them.
+    pub fn text(&self) -> String {
+        match self {
+            Block::Paragraph(p) => p.text(),
+            Block::Verbatim(text) => text.clone(),
         }
     }
 }
@@ -498,6 +511,25 @@ pub struct Range {
 impl Range {
     pub fn new(start: Pos, end: Pos) -> Range {
         Range { start, end }
+    }
+
+    /// The char offsets this range covers in `block`, or `None` if it doesn't reach that block.
+    /// Where it carries on past the block, the end is `usize::MAX`.
+    pub fn in_block(self, block: usize) -> Option<ops::Range<usize>> {
+        if !(self.start.block..=self.end.block).contains(&block) {
+            return None;
+        }
+        let start = if block == self.start.block {
+            self.start.offset
+        } else {
+            0
+        };
+        let end = if block == self.end.block {
+            self.end.offset
+        } else {
+            usize::MAX
+        };
+        Some(start..end)
     }
 }
 

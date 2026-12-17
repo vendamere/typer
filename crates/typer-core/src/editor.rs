@@ -3,6 +3,8 @@
 //!
 //! The cursor is always at the end of the document, which always ends with a paragraph.
 
+use std::ops;
+
 use crate::accent;
 use crate::model::{Block, Document, Paragraph, Pos, Range, Style};
 use crate::motion::{self, Motion};
@@ -342,30 +344,19 @@ impl Editor {
     /// Number of paragraphs in which `range` covers non-whitespace text.
     fn paragraphs_touched(&self, range: Range) -> usize {
         self.paragraph_spans(range)
-            .filter(|&(block, start, end)| {
-                self.doc.blocks[block]
+            .filter(|(block, offsets)| {
+                self.doc.blocks[*block]
                     .as_paragraph()
-                    .is_some_and(|p| p.touches(start..end))
+                    .is_some_and(|p| p.touches(offsets.clone()))
             })
             .count()
     }
 
-    /// The part of `range` in each block it covers, as `(block, start, end)`.
-    fn paragraph_spans(&self, range: Range) -> impl Iterator<Item = (usize, usize, usize)> {
+    /// The part of `range` in each block it covers, as `(block, char offsets)`.
+    fn paragraph_spans(&self, range: Range) -> impl Iterator<Item = (usize, ops::Range<usize>)> {
         let last = self.doc.blocks.len() - 1;
-        (range.start.block..=range.end.block.min(last)).map(move |block| {
-            let start = if block == range.start.block {
-                range.start.offset
-            } else {
-                0
-            };
-            let end = if block == range.end.block {
-                range.end.offset
-            } else {
-                usize::MAX
-            };
-            (block, start, end)
-        })
+        (range.start.block..=range.end.block.min(last))
+            .filter_map(move |block| Some((block, range.in_block(block)?)))
     }
 
     /// Strikes all text in `range`. Verbatim blocks are never struck.
@@ -376,14 +367,14 @@ impl Editor {
         let spans: Vec<_> = self.paragraph_spans(range).collect();
         let current = self.doc.blocks.len() - 1;
         let mut changed = false;
-        for (block, start, end) in spans {
+        for (block, offsets) in spans {
             if let Block::Paragraph(p) = &mut self.doc.blocks[block]
-                && start < end
+                && !offsets.is_empty()
             {
                 // The current paragraph is counted when asked, so only earlier ones adjust.
                 let settled = block < current;
                 let before = if settled { p.word_count() } else { 0 };
-                if p.strike(start..end) {
+                if p.strike(offsets) {
                     changed = true;
                     if settled {
                         self.settled_words -= before - p.word_count();

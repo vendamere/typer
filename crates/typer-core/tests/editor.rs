@@ -863,10 +863,11 @@ proptest! {
     ) {
         // Each block's text, and whether it is a paragraph.
         let blocks = |ed: &Editor| -> Vec<(bool, String)> {
-            ed.document().blocks.iter().map(|block| match block {
-                typer_core::Block::Paragraph(p) => (true, p.text()),
-                typer_core::Block::Verbatim(text) => (false, text.clone()),
-            }).collect()
+            ed.document()
+                .blocks
+                .iter()
+                .map(|block| (block.as_paragraph().is_some(), block.text()))
+                .collect()
         };
         let mut ed = Editor::new(parse(start), StrikeConfig::default());
         let mut fresh_letter = false;

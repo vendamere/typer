@@ -11,8 +11,6 @@ typer-core.workspace = true
 leptos.workspace = true
 wasm-bindgen.workspace = true
 console_error_panic_hook.workspace = true
-unicode-segmentation.workspace = true
-unicode-width.workspace = true
 web-sys = { workspace = true, features = [
     "CompositionEvent",
     "Document",

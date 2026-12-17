@@ -83,7 +83,7 @@ impl Controller {
             sink.set_value(&letter);
         }
         // Only when focused: in WebKit, setting the selection takes the focus.
-        if document().active_element().as_ref() == Some(sink.as_ref()) {
+        if has_focus(&sink) {
             let end = letter.encode_utf16().count() as u32;
             let _ = sink.set_selection_range(end, end);
         }
@@ -123,8 +123,7 @@ impl Controller {
         let Some(sink) = self.sink.get_untracked() else {
             return;
         };
-        let active = document().active_element();
-        if active.as_ref() == Some(sink.as_ref()) {
+        if has_focus(&sink) {
             return;
         }
         // WebKit can keep the document's selection unless it is cleared before focusing.
@@ -422,6 +421,10 @@ impl Controller {
     }
 }
 
+fn has_focus(sink: &web_sys::HtmlInputElement) -> bool {
+    document().active_element().as_ref() == Some(sink.as_ref())
+}
+
 /// The writing screen for one document.
 #[component]
 pub fn Writer(doc: Document) -> impl IntoView {
@@ -464,21 +467,23 @@ pub fn Writer(doc: Document) -> impl IntoView {
             view! {
                 <div class="row">
                     {move || {
-                        row.get()
-                            .into_iter()
-                            .map(|segment| {
-                                view! {
-                                    <span
-                                        class=segment.class()
-                                        data-b=segment.block.to_string()
-                                        data-off=segment.offset.to_string()
-                                        style=segment.width.map(|w| format!("width:{w}ch"))
-                                    >
-                                        {segment.text.clone()}
-                                    </span>
-                                }
-                            })
-                            .collect_view()
+                        row.with(|segments| {
+                            segments
+                                .iter()
+                                .map(|segment| {
+                                    view! {
+                                        <span
+                                            class=segment.class()
+                                            data-b=segment.block.to_string()
+                                            data-off=segment.offset.to_string()
+                                            style=segment.width.map(|w| format!("width:{w}ch"))
+                                        >
+                                            {segment.text.clone()}
+                                        </span>
+                                    }
+                                })
+                                .collect_view()
+                        })
                     }}
                 </div>
             }

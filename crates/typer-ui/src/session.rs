@@ -58,9 +58,8 @@ impl Session {
     /// during which the document info fades.
     pub fn apply(&mut self, event: InputEvent) -> bool {
         self.accent_menu = false;
-        let before = self.editor.mode().clone();
-        let selection_strike = matches!(event, InputEvent::StrikeRange(_));
-        let writing = before == Mode::Typing
+        let was_typing = *self.editor.mode() == Mode::Typing;
+        let writing = was_typing
             && matches!(
                 event,
                 InputEvent::Text(_)
@@ -80,7 +79,7 @@ impl Session {
             self.view = View::Live;
         }
 
-        let removing = before == Mode::Typing
+        let removing = was_typing
             && event == InputEvent::Backspace
             && self.editor.backspace_removes_whitespace();
         let changed = self.editor.handle(event);
@@ -89,19 +88,20 @@ impl Session {
         }
 
         // A key that finishes something mustn't carry on as ordinary input when it is held:
-        // Backspace after a selection strike would go on striking at the cursor, the `p` of
-        // `Esc 3p` would cancel its own preview, and Backspace clearing out spaces would run on
-        // into striking the word before them, for good. (Breaks are part of the same run.)
-        let resolved = before != Mode::Typing && *self.editor.mode() == Mode::Typing;
+        // the `p` of `Esc 3p` would cancel its own preview, and Backspace clearing out spaces
+        // would run on into striking the word before them, for good. (Breaks are part of the
+        // same run.) Selection strikes are the same: see `strike_selection`.
+        let resolved = !was_typing && *self.editor.mode() == Mode::Typing;
         let cleared = removing && !self.editor.backspace_removes_whitespace();
-        if selection_strike || resolved || cleared || self.preview().is_some() {
+        if resolved || cleared || self.preview().is_some() {
             self.swallow_repeat = true;
         }
         changed && writing
     }
 
     /// A strike key was pressed with text selected. `range` is `None` if the selection holds
-    /// no document text; the key is still used up, and never strikes at the cursor instead.
+    /// no document text. Either way the key is used up: held, it would go on striking at the
+    /// cursor.
     pub fn strike_selection(&mut self, range: Option<Range>) {
         self.apply(range.map_or(InputEvent::OtherKey, InputEvent::StrikeRange));
         self.swallow_repeat = true;
@@ -114,9 +114,8 @@ impl Session {
     /// A key auto-repeated. macOS opens the accent menu when that is the letter just typed
     /// (where letters repeat instead, the next one typed closes this again).
     pub fn key_repeated(&mut self, key: &str) {
-        let mut chars = key.chars();
-        if let (Some(c), None) = (chars.next(), chars.next())
-            && self.editor.just_typed() == Some(c)
+        if let Some(letter) = self.editor.just_typed()
+            && key.chars().eq([letter])
         {
             self.accent_menu = true;
         }
@@ -162,15 +161,18 @@ impl Session {
     /// Flips pages. While a command is pending the arrow cancels it instead, except during a
     /// preview, which can be paged through before confirming.
     pub fn flip(&mut self, direction: Flip) {
-        if *self.editor.mode() != Mode::Typing && self.preview().is_none() {
-            self.apply(InputEvent::OtherKey);
-            return;
-        }
-        // Paging is input too. (It mustn't reach the editor during a preview, which it would
-        // cancel.)
-        if *self.editor.mode() == Mode::Typing {
-            self.editor.handle(InputEvent::OtherKey);
-            self.accent_menu = false;
+        match self.editor.mode() {
+            // Paging is input too.
+            Mode::Typing => {
+                self.editor.handle(InputEvent::OtherKey);
+                self.accent_menu = false;
+            }
+            Mode::StrikeCmd { preview: None, .. } => {
+                self.apply(InputEvent::OtherKey);
+                return;
+            }
+            // It mustn't reach the editor during a preview, which it would cancel.
+            Mode::StrikeCmd { .. } => {}
         }
         // The last fixed page is the one holding the line just above the live view. With none
         // above it, everything is already in view.

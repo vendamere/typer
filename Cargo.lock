@@ -4438,8 +4438,6 @@ dependencies = [
  "js-sys",
  "leptos",
  "typer-core",
- "unicode-segmentation",
- "unicode-width",
  "wasm-bindgen",
  "wasm-bindgen-futures",
  "wasm-bindgen-test",

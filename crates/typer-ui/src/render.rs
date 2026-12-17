@@ -1,8 +1,7 @@
 //! What each screen row shows: styled pieces of text, each knowing where it is in the document.
 
+use typer_core::layout::clusters;
 use typer_core::{Block, Line, Range, RunKind, Style};
-use unicode_segmentation::UnicodeSegmentation;
-use unicode_width::UnicodeWidthStr;
 
 use crate::session::Session;
 
@@ -94,21 +93,7 @@ fn fill_rows(
                 .iter()
                 .map(|run| (run.text.as_str(), run.style, run.kind == RunKind::Verbatim))
                 .collect(),
-            preview
-                .filter(|r| (r.start.block..=r.end.block).contains(&block))
-                .map(|r| {
-                    let from = if r.start.block == block {
-                        r.start.offset
-                    } else {
-                        0
-                    };
-                    let to = if r.end.block == block {
-                        r.end.offset
-                    } else {
-                        usize::MAX
-                    };
-                    from..to
-                }),
+            preview.and_then(|r| r.in_block(block)),
         ),
     };
 
@@ -184,21 +169,22 @@ fn push_split_at_wide(out: &mut Vec<Segment>, piece: Segment) {
     let mut offset = piece.offset;
     let mut narrow = Segment {
         text: String::new(),
-        ..piece.clone()
+        ..piece
     };
-    for grapheme in piece.text.graphemes(true) {
-        let width = grapheme.width();
+    for (grapheme, width) in clusters(&piece.text) {
         let chars = grapheme.chars().count();
         if width > 1 {
             if !narrow.text.is_empty() {
-                out.push(narrow.clone());
-                narrow.text.clear();
+                out.push(Segment {
+                    text: std::mem::take(&mut narrow.text),
+                    ..narrow
+                });
             }
             out.push(Segment {
                 offset,
                 text: grapheme.to_owned(),
                 width: Some(width),
-                ..piece.clone()
+                ..piece
             });
             narrow.offset = offset + chars;
         } else {
@@ -253,10 +239,7 @@ mod tests {
         for columns in 2..24 {
             let s = session(body, columns);
             for piece in pieces(&s) {
-                let text = match &s.editor().document().blocks[piece.block] {
-                    Block::Paragraph(p) => p.text(),
-                    Block::Verbatim(t) => t.clone(),
-                };
+                let text = s.editor().document().blocks[piece.block].text();
                 let there: String = text
                     .chars()
                     .skip(piece.offset)

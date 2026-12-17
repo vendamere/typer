@@ -16,7 +16,7 @@
 use unicode_segmentation::UnicodeSegmentation;
 use unicode_width::UnicodeWidthStr;
 
-use crate::model::{Block, Document};
+use crate::model::{Document, is_whitespace_cluster};
 
 /// One visual line.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -66,7 +66,7 @@ impl Layout {
         // and a letter typed leave the length as it was.
         if self.blocks == doc.blocks.len()
             && let Some(last) = doc.blocks.last()
-            && block_text(last) == self.last_text
+            && last.text() == self.last_text
         {
             return;
         }
@@ -95,7 +95,7 @@ impl Layout {
                 self.lines.push(Line::Blank);
             }
             self.last_block_line = self.lines.len();
-            let text = block_text(content);
+            let text = content.text();
             let mut offset = 0;
             let mut hanging = false;
             for hard_line in text.split('\n') {
@@ -171,12 +171,9 @@ pub fn layout(doc: &Document, columns: usize, lines_per_page: usize) -> Layout {
     layout
 }
 
-/// A block's text, as offsets in [`Line`] count it.
-fn block_text(block: &Block) -> String {
-    match block {
-        Block::Paragraph(p) => p.text(),
-        Block::Verbatim(text) => text.clone(),
-    }
+/// The grapheme clusters of `text`, each with the number of columns it takes on the grid.
+pub fn clusters(text: &str) -> impl Iterator<Item = (&str, usize)> {
+    text.graphemes(true).map(|g| (g, g.width()))
 }
 
 /// Wraps one line of text, returning `(start, end, width)` for each visual line, with char
@@ -191,11 +188,11 @@ fn wrap(text: &str, columns: usize) -> (Vec<(usize, usize, usize)>, bool) {
     }
     let mut graphemes = Vec::new();
     let mut offset = 0;
-    for g in text.graphemes(true) {
+    for (g, width) in clusters(text) {
         graphemes.push(Grapheme {
             start: offset,
-            width: g.width(),
-            ws: g.chars().all(char::is_whitespace),
+            width,
+            ws: is_whitespace_cluster(g),
         });
         offset += g.chars().count();
     }
