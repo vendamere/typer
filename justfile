@@ -2,7 +2,8 @@
 #
 # With Nix, `nix develop` (or direnv) provides every tool used here. Without Nix, install:
 # a Rust toolchain with the wasm32-unknown-unknown target, trunk, wasm-bindgen-cli (same
-# version as the `wasm-bindgen` pin in Cargo.toml), tauri-cli and cargo-nextest.
+# version as the `wasm-bindgen` pin in Cargo.toml), tauri-cli and cargo-nextest. `just test-ui`
+# also needs Chrome and a chromedriver of the same major version.
 
 [private]
 default:
@@ -31,6 +32,11 @@ desktop *args:
 test *args:
     cargo nextest run {{ args }}
 
+# Run the typer-ui DOM tests in headless Chrome (`just test-ui selection` filters by name)
+test-ui *args:
+    CARGO_TARGET_WASM32_UNKNOWN_UNKNOWN_RUNNER=wasm-bindgen-test-runner \
+        cargo test -p typer-ui --target wasm32-unknown-unknown --test dom -- {{ args }}
+
 # Lint with clippy across all targets and features
 check:
     cargo clippy --all-targets --all-features
@@ -54,5 +60,7 @@ worktree name:
 ci:
     cargo fmt --all --check
     cargo clippy --workspace --all-targets --all-features -- -D warnings
+    cargo clippy -p typer-ui --target wasm32-unknown-unknown --all-targets -- -D warnings
     cargo nextest run --workspace
+    just test-ui
     just build-ui

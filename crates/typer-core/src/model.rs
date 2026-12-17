@@ -170,13 +170,52 @@ impl Paragraph {
         units_of(&self.cells())
     }
 
+    /// Replaces the last char, keeping its style: only for the accent menu's replacement of a
+    /// letter just typed, so both chars are one-column non-whitespace and nothing needs
+    /// normalizing.
+    pub(crate) fn replace_last_char(&mut self, ch: char) {
+        if let Some(run) = self.runs.last_mut()
+            && run.kind == RunKind::Text
+        {
+            run.text.pop();
+            run.text.push(ch);
+        }
+    }
+
+    /// True if the paragraph ends in whitespace text, which Backspace takes out. A hard break
+    /// doesn't count: it is verbatim.
+    pub(crate) fn ends_in_whitespace(&self) -> bool {
+        self.runs
+            .last()
+            .filter(|run| run.kind == RunKind::Text)
+            .and_then(|run| run.text.graphemes(true).next_back())
+            .is_some_and(is_whitespace_cluster)
+    }
+
+    /// Removes the last char if the paragraph ends in whitespace, and returns whether it did.
+    /// Apart from the break before an empty paragraph, nothing else is ever removed.
+    pub(crate) fn pop_whitespace(&mut self) -> bool {
+        if !self.ends_in_whitespace() {
+            return false;
+        }
+        let mut cells = self.cells();
+        cells.pop();
+        *self = Paragraph::from_cells(cells);
+        true
+    }
+
     /// Strikes every non-whitespace unit that overlaps `range` (char offsets). Returns whether
     /// anything changed.
     pub fn strike(&mut self, range: ops::Range<usize>) -> bool {
         let mut cells = self.cells();
         let mut changed = false;
         for unit in strikeable(&units_of(&cells), range) {
-            for cell in &mut cells[unit.start..unit.end] {
+            // Whitespace in a cluster (a space carrying a combining mark) can't be struck: it
+            // takes its style from its neighbours.
+            for cell in cells[unit.start..unit.end]
+                .iter_mut()
+                .filter(|c| !c.is_ws())
+            {
                 changed |= !cell.style.struck;
                 cell.style.struck = true;
             }
@@ -209,6 +248,15 @@ impl Paragraph {
             }
         }
         Paragraph::from_cells(cells)
+    }
+
+    /// Number of whitespace-separated words, not counting fully struck words.
+    pub fn word_count(&self) -> usize {
+        // The empty pieces `split` yields count as fully struck, so they are skipped.
+        self.units()
+            .split(|u| u.ws)
+            .filter(|word| !all_struck(word))
+            .count()
     }
 
     /// True if there is no unstruck non-whitespace text.
@@ -304,6 +352,11 @@ pub(crate) fn all_struck(units: &[Unit]) -> bool {
     units.iter().all(|u| u.ws || u.struck)
 }
 
+/// True if a grapheme cluster counts as whitespace: all of it has to be.
+pub(crate) fn is_whitespace_cluster(grapheme: &str) -> bool {
+    grapheme.chars().all(char::is_whitespace)
+}
+
 /// The non-whitespace units that overlap `range` (char offsets): what a strike of it covers.
 fn strikeable(units: &[Unit], range: ops::Range<usize>) -> impl Iterator<Item = &Unit> {
     units
@@ -359,11 +412,17 @@ fn units_of(cells: &[Cell]) -> Vec<Unit> {
             let mut offset = start;
             for grapheme in text.graphemes(true) {
                 let end = offset + grapheme.chars().count();
+                let ws = is_whitespace_cluster(grapheme);
                 units.push(Unit {
                     start: offset,
                     end,
-                    ws: grapheme.chars().all(char::is_whitespace),
-                    struck: cells[offset..end].iter().all(|c| c.style.struck),
+                    ws,
+                    // A cluster mixing whitespace and marks is judged on the marks, the only
+                    // chars a strike can change.
+                    struck: cells[offset..end]
+                        .iter()
+                        .filter(|c| ws || !c.is_ws())
+                        .all(|c| c.style.struck),
                 });
                 offset = end;
             }
@@ -399,6 +458,14 @@ impl Block {
             Block::Verbatim(_) => None,
         }
     }
+
+    /// The block's characters, as offsets in a [`Pos`] count them.
+    pub fn text(&self) -> String {
+        match self {
+            Block::Paragraph(p) => p.text(),
+            Block::Verbatim(text) => text.clone(),
+        }
+    }
 }
 
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
@@ -416,8 +483,7 @@ impl Document {
         self.blocks
             .iter()
             .filter_map(Block::as_paragraph)
-            // The empty pieces `split` yields count as fully struck, so they are skipped.
-            .map(|p| p.units().split(|u| u.ws).filter(|w| !all_struck(w)).count())
+            .map(Paragraph::word_count)
             .sum()
     }
 }
@@ -445,6 +511,25 @@ pub struct Range {
 impl Range {
     pub fn new(start: Pos, end: Pos) -> Range {
         Range { start, end }
+    }
+
+    /// The char offsets this range covers in `block`, or `None` if it doesn't reach that block.
+    /// Where it carries on past the block, the end is `usize::MAX`.
+    pub fn in_block(self, block: usize) -> Option<ops::Range<usize>> {
+        if !(self.start.block..=self.end.block).contains(&block) {
+            return None;
+        }
+        let start = if block == self.start.block {
+            self.start.offset
+        } else {
+            0
+        };
+        let end = if block == self.end.block {
+            self.end.offset
+        } else {
+            usize::MAX
+        };
+        Some(start..end)
     }
 }
 

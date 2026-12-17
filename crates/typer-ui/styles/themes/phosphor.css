@@ -1,0 +1,24 @@
+/*
+ * The phosphor theme: green on black.
+ *
+ * A theme only sets custom properties, so another can be swapped in as a file. Set --glow or
+ * --scanlines to `none` to turn that effect off.
+ */
+:root {
+  color-scheme: dark;
+  --background: #030a05;
+  --text: #4dff88;
+  --text-dim: #2f9c58;
+  --text-struck: #2c8a50;
+  --selection-background: #4dff88;
+  --selection-text: #030a05;
+  --preview-background: #8a6a12;
+  --preview-text: #fff3c4;
+  --cursor: #4dff88;
+  --glow: 0 0 0.35em rgb(77 255 136 / 0.35);
+  --scanlines: repeating-linear-gradient(
+    to bottom,
+    rgb(0 0 0 / 0) 0 2px,
+    rgb(0 0 0 / 0.14) 2px 3px
+  );
+}

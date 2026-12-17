@@ -7,6 +7,34 @@ license.workspace = true
 publish.workspace = true
 
 [dependencies]
+typer-core.workspace = true
 leptos.workspace = true
 wasm-bindgen.workspace = true
 console_error_panic_hook.workspace = true
+web-sys = { workspace = true, features = [
+    "CompositionEvent",
+    "Document",
+    "Element",
+    "HtmlElement",
+    "HtmlInputElement",
+    "InputEvent",
+    "KeyboardEvent",
+    "Location",
+    "Navigator",
+    "Node",
+    "NodeList",
+    "Range",
+    "Selection",
+    "Window",
+] }
+
+[target.'cfg(target_arch = "wasm32")'.dev-dependencies]
+js-sys.workspace = true
+wasm-bindgen-futures.workspace = true
+wasm-bindgen-test.workspace = true
+web-sys = { workspace = true, features = [
+    "CompositionEventInit",
+    "EventInit",
+    "InputEventInit",
+    "KeyboardEventInit",
+] }

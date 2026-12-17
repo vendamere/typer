@@ -15,11 +15,16 @@ license = "MIT OR Apache-2.0"
 publish = false
 
 [workspace.dependencies]
+typer-core = { path = "crates/typer-core" }
 
 # Must match the wasm-bindgen-cli version in flake.nix exactly.
 wasm-bindgen = "=0.2.130"
 leptos = { version = "0.8", features = ["csr"] }
 console_error_panic_hook = "0.1"
+web-sys = "0.3"
+js-sys = "0.3"
+wasm-bindgen-futures = "0.4"
+wasm-bindgen-test = "0.3"
 
 axum = "0.8"
 tokio = { version = "1", features = ["rt-multi-thread", "macros", "net"] }
@@ -31,3 +36,14 @@ tauri-build = { version = "2", features = [] }
 unicode-segmentation = "1"
 unicode-width = "0.2"
 proptest = "1"
+
+# Each key re-reads the current paragraph and opening a document lays out all of it, which is
+# slow unoptimised in `trunk serve` once either gets long.
+[profile.dev.package.typer-core]
+opt-level = 2
+
+[profile.dev.package.unicode-segmentation]
+opt-level = 2
+
+[profile.dev.package.unicode-width]
+opt-level = 2

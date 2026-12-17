@@ -80,6 +80,20 @@
           { name = "DEVELOPER_DIR"; value = "${pkgs.apple-sdk}"; }
         ];
 
+        # A browser for typer-ui's DOM tests (`just test-ui`). Chrome and chromedriver have to
+        # match, so both come from the pinned nixpkgs rather than from the installed Chrome.
+        hasBrowser = lib.meta.availableOn pkgs.stdenv.hostPlatform pkgs.google-chrome;
+        browserPackages = lib.optionals hasBrowser [ pkgs.chromedriver ];
+        browserEnv = lib.optionals hasBrowser [
+          { name = "CHROMEDRIVER"; value = lib.getExe pkgs.chromedriver; }
+          {
+            name = "WASM_BINDGEN_TEST_WEBDRIVER_JSON";
+            value = "${pkgs.writeText "webdriver.json" (builtins.toJSON {
+              "goog:chromeOptions".binary = lib.getExe pkgs.google-chrome;
+            })}";
+          }
+        ];
+
         motd = ''
           {118}{bold}$(${pkgs.figlet}/bin/figlet -c -n -f larry3d "${projectName}"){reset}
           $(${pkgs.just}/bin/just --justfile "$PRJ_ROOT/justfile" --list --list-heading $'Project commands (just <recipe>):\n')
@@ -91,7 +105,7 @@
           # RUST_BACKTRACE); this flake holds the toolchain and cross-machine bits.
           # Project commands live in ./justfile so they also work without Nix.
           imports = [ (pkgs.devshell.importTOML ./devshell.toml) ];
-          env = darwinEnv;
+          env = darwinEnv ++ browserEnv;
           packages = [
             rustToolchain
             pkgs.cargo-watch
@@ -103,7 +117,7 @@
             pkgs.cargo-tauri
             pkgs.just
             pkgs.gh
-          ] ++ darwinPackages;
+          ] ++ darwinPackages ++ browserPackages;
           devshell.motd = lib.mkForce motd;
         };
 

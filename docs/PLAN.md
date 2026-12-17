@@ -35,19 +35,19 @@ document apart from the documented losses; verbatim content passes through byte-
 
 - Render pages as read-only HTML with the carriage line, the status line (bold/italic indicators,
   pending strike command, save state, page, word count) and a cursor styled by the current mode.
-- Hidden input with `beforeinput` mapping to `InputEvent`; `keydown` for Esc, arrows and
-  shortcuts; block paste, drag-and-drop, undo and select-all.
+- Hidden input with `beforeinput` and `compositionend` for text; window `keydown` for every key
+  that doesn't type; block paste, drag-and-drop, undo and select-all.
 - Selection strike (selection → core range).
 - Strike-command mode with status-line display and the preview/confirm step for large strikes.
 - Page flipping with ← / →.
 - Phosphor theme with the bundled font.
 - In-memory backend so the UI runs without a server.
-- Try Backspace over whitespace in practice and settle the open question in DESIGN.md §2
-  (whether Backspace may remove an accidental trailing space).
+- Try Backspace over whitespace in practice and settle the open question in DESIGN.md §2.
+  (Settled: Backspace takes out whitespace at the end of the document, paragraph breaks included.)
 
-**Verify:** `trunk serve` and work through a manual checklist in the browser (typing,
-formatting, every strike path, paging, blocked shortcuts); `wasm-bindgen-test` for the
-DOM ↔ offset mapping.
+**Verify:** `trunk serve` and work through [the manual checklist](M2-CHECKLIST.md) in Chrome and
+Safari (typing, formatting, every strike path, paging, blocked shortcuts); `wasm-bindgen-test`
+for the DOM ↔ offset mapping (`just test-ui`, part of `just ci`).
 
 ## M3 — typer-store and typer-server
 

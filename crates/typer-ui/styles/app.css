@@ -1,0 +1,200 @@
+/* Structure only: colours and effects come from the theme. */
+
+@font-face {
+  font-family: "IBM Plex Mono";
+  src: url("fonts/IBMPlexMono-Regular.woff2") format("woff2");
+  font-weight: 400;
+  font-style: normal;
+  font-display: block;
+}
+@font-face {
+  font-family: "IBM Plex Mono";
+  src: url("fonts/IBMPlexMono-Bold.woff2") format("woff2");
+  font-weight: 700;
+  font-style: normal;
+  font-display: block;
+}
+@font-face {
+  font-family: "IBM Plex Mono";
+  src: url("fonts/IBMPlexMono-Italic.woff2") format("woff2");
+  font-weight: 400;
+  font-style: italic;
+  font-display: block;
+}
+@font-face {
+  font-family: "IBM Plex Mono";
+  src: url("fonts/IBMPlexMono-BoldItalic.woff2") format("woff2");
+  font-weight: 700;
+  font-style: italic;
+  font-display: block;
+}
+
+html,
+body {
+  height: 100%;
+  margin: 0;
+  overflow: hidden;
+  overscroll-behavior: none;
+  background: var(--background);
+  color: var(--text);
+  font-family: "IBM Plex Mono", monospace;
+}
+
+.typer {
+  --line-height: 1.5em;
+
+  position: fixed;
+  inset: 0;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  /* As large as fits, up to 20px. IBM Plex Mono is 0.6em per column. */
+  font-size: min(
+    20px,
+    calc(100vw / ((var(--columns) + 4) * 0.6)),
+    calc(100vh / ((var(--lines) + 3) * 1.5))
+  );
+  line-height: var(--line-height);
+  font-variant-ligatures: none;
+  font-kerning: none;
+  text-shadow: var(--glow);
+  cursor: default;
+}
+
+.typer::after {
+  content: "";
+  position: fixed;
+  inset: 0;
+  background: var(--scanlines);
+  pointer-events: none;
+}
+
+/* One column more than the line, for the cursor after a full line. */
+.sheet {
+  position: relative;
+  flex: none;
+  width: calc((var(--columns) + 1) * 1ch);
+  cursor: text;
+}
+
+.row {
+  height: var(--line-height);
+  overflow: hidden;
+  white-space: pre;
+  tab-size: 1;
+}
+
+.row .bold {
+  font-weight: 700;
+}
+
+.row .italic {
+  font-style: italic;
+}
+
+.row .struck {
+  color: var(--text-struck);
+  text-decoration: line-through;
+  text-decoration-thickness: 0.09em;
+}
+
+.row .verbatim {
+  color: var(--text-dim);
+}
+
+.row .preview {
+  background: var(--preview-background);
+  color: var(--preview-text);
+}
+
+.row .wide {
+  display: inline-block;
+  height: var(--line-height);
+  overflow: hidden;
+  vertical-align: top;
+}
+
+::selection {
+  background: var(--selection-background);
+  color: var(--selection-text);
+  text-shadow: none;
+}
+
+.confirming .sheet {
+  -webkit-user-select: none;
+  user-select: none;
+}
+
+.cursor {
+  position: absolute;
+  top: calc(var(--row) * var(--line-height) + 0.2em);
+  left: calc(var(--column) * 1ch);
+  width: 1ch;
+  height: 1.1em;
+  background: var(--cursor);
+  pointer-events: none;
+  -webkit-user-select: none;
+  user-select: none;
+}
+
+.cursor.bold {
+  width: 1.35ch;
+  height: 1.3em;
+  margin-top: -0.1em;
+}
+
+.cursor.italic {
+  transform: skewX(-16deg);
+}
+
+/* A bar through the middle, like a strike. */
+.cursor.strike {
+  height: 0.25em;
+  margin-top: 0.42em;
+}
+
+.status {
+  flex: none;
+  display: flex;
+  justify-content: space-between;
+  width: calc((var(--columns) + 1) * 1ch);
+  margin-top: var(--line-height);
+  height: var(--line-height);
+  white-space: pre;
+  -webkit-user-select: none;
+  user-select: none;
+}
+
+.status .info {
+  color: var(--text-dim);
+  transition: opacity 0.4s;
+}
+
+.status .info.faded {
+  opacity: 0;
+}
+
+/*
+ * The hidden input, on top of the cursor, with the text's font and line height so that the
+ * caret rectangle the system asks for is the cursor's. It has to stay focusable, so it can't be
+ * display: none.
+ */
+.sink {
+  position: absolute;
+  top: calc(var(--row) * var(--line-height));
+  left: calc(var(--column) * 1ch);
+  box-sizing: border-box;
+  width: calc((var(--held) + 1) * 1ch);
+  height: var(--line-height);
+  margin: 0;
+  padding: 0;
+  border: 0;
+  font: inherit;
+  opacity: 0;
+  pointer-events: none;
+}
+
+.load-error {
+  padding: 2em;
+}

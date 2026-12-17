@@ -4,7 +4,8 @@
 
 typer encourages fluid, forward writing by making editing difficult and expensive. It behaves
 like a typewriter: you can only add text at the end, and the only correction available is
-striking text through. Real editing is expected to happen later, in another app or on paper.
+striking text through (apart from two small finishing touches: backspacing out trailing
+whitespace and choosing an accent). Real editing is expected to happen later, in another app or on paper.
 Text written in typer should be intentional and thoughtful.
 
 ## 1. Goals and non-goals
@@ -21,7 +22,10 @@ Text written in typer should be intentional and thoughtful.
 
 These follow from the philosophy and are not planned at any point:
 
-- Deleting or rewriting text in-app, or moving the cursor back into written text.
+- Deleting or rewriting text in-app, or moving the cursor back into written text. There are
+  exactly two exceptions (§2): Backspace takes out whitespace at the end of the document,
+  paragraph breaks included, and choosing from the system's accent menu finishes the key press
+  that opened it.
 - Undo/redo of typing.
 - Spell check, autocorrect, grammar or style suggestions.
 - Formatting beyond bold and italic (no authoring of headings, lists, links, etc.).
@@ -49,10 +53,29 @@ Planned or possible later:
 - The cursor is always at the end of the document. Typing appends.
 - Enter starts a new paragraph. Empty paragraphs are allowed, to break up sections or leave
   space for notes when editing later.
+- Tab types spaces, 8 by default. They are ordinary spaces: typer doesn't store tab characters
+  (an option to type real ones may come later, see §7).
+- Holding a key does what the system does with it: on macOS, holding a letter opens the accent
+  menu instead of repeating it, so typer doesn't promise that letters repeat.
 - Spaces typed at the start of a paragraph are kept (to indent or centre a title, for example).
   See §4 for how both are stored.
-- Cmd/Ctrl+B and Cmd/Ctrl+I toggle bold and italic for text typed *after* the toggle. Existing
-  text can never be reformatted.
+- Cmd+B and Cmd+I on macOS (Ctrl+B and Ctrl+I elsewhere) toggle bold and italic for text typed
+  *after* the toggle. Existing text can never be reformatted.
+
+### Accent menu
+
+On macOS, holding a letter opens a menu of accents, and choosing one replaces the letter. This
+is allowed as the only exception to "no rewriting", because it is one key press finishing:
+
+- only the character just typed,
+- only before any other input (typing, any other key press including a dead key, a strike,
+  paging, the mouse),
+- only with an accented form of the same letter (`e` to `é`, also `a` to `æ`, `s` to `ß` and the
+  like), and only once. A choice the menu offers that isn't in typer's table is dropped, never
+  added after the letter.
+
+Closing the menu with Esc or Enter leaves the letter as it is and does nothing else. Closing it
+with the mouse, or by switching to another app, leaves Esc and Enter as ordinary keys.
 
 ### Strike-through
 
@@ -64,21 +87,36 @@ There are three ways to strike text:
 1. **Mouse selection.** Select written text with the mouse and press Backspace, Delete or Enter.
    The selection is struck through; the cursor does not move. This works on earlier pages too.
 2. **Backspace with no selection.** Strikes the previous unstruck character, skipping
-   whitespace. Holding Backspace repeats. Like the motions below, it stops at the start of the
-   current paragraph.
+   whitespace, unless the document ends in whitespace, which it takes out first (below).
+   Holding Backspace repeats. Like the motions below, it only strikes within the current
+   paragraph.
 3. **Strike commands.** Press Esc, then an optional count, then a motion.
 
-**Open question: Backspace over whitespace.** Whitespace can't be struck, so Backspace skips it
-and a mistyped extra space (an accidental double tap) can't be corrected. Letting Backspace
-remove trailing whitespace may be an acceptable exception to "no deleting". Revisit once the UI
-(M2) can be tried in practice.
+### Backspace over whitespace
+
+Whitespace can't be struck, and taking it out is a small formatting change that doesn't invite
+editing, so it is the only exception to "no deleting". Paragraph breaks count as whitespace,
+because Enter can be a reflex for a quick typist.
+
+- With whitespace at the end of the current paragraph, Backspace removes one character of it.
+  A Tab is eight spaces, so it comes out a space at a time.
+- In an empty paragraph, Backspace takes out the break: the paragraph before becomes the current
+  one and typing carries on at its end.
+- Only there. Whitespace and breaks with anything after them, struck text included, stay, so
+  this can never reach back past something written. Verbatim content stays too: an imported hard
+  line break, say, and the empty paragraph after a verbatim block, which is the only place to
+  type.
+- Holding Backspace takes out the whole run of spaces and breaks and stops: striking the word
+  before it needs a new press, because a strike can't be taken back.
+- Nothing else removes whitespace: strike commands, `⌥⌫` and selection strikes skip it as before.
 
 ### Strike commands
 
 `Esc [count] motion` — the count defaults to 1 (a count of 0 also means 1; counts are capped at
 9999). While a command is pending, the status line shows it (for example `STRIKE 3_`). Any key
 that isn't a digit or motion, or Esc again, cancels the command; the cancelling key is not typed.
-A mouse-selection strike still applies while a command is pending.
+A mouse-selection strike still applies while a command is pending, up until a large strike is
+being previewed.
 
 | Motion | Strikes | Notes |
 |--------|---------|-------|
@@ -93,7 +131,7 @@ Rules:
   repeated `Esc w` strikes the same word again (a no-op) rather than the word before it. The
   config option `strike.count_skips_struck` (default `false`) switches to counting only unstruck
   text.
-- Plain Backspace is different: it always targets the previous *unstruck* character, so holding
+- Plain Backspace is different: when it strikes, it always targets the previous *unstruck* character, so holding
   it keeps moving backwards.
 - Whitespace between struck words is struck too, so adjacent strikes merge into one span
   (`~~a b c~~`, not `~~a~~ ~~b~~ ~~c~~`). Whitespace at the edges of a strike is never struck.
@@ -106,8 +144,15 @@ Rules:
 - **Large-strike safety.** The range isn't known until the motion key is pressed, so a preview
   can't be shown in advance. Strikes up to one paragraph apply immediately. A strike spanning
   more than one paragraph is shown as a highlighted preview and needs Enter to confirm (Esc or
-  any other key cancels). The threshold is configurable (`strike.confirm_threshold`). Only
+  any other key cancels). The exceptions are ← and →, which flip pages without cancelling, so
+  the whole preview can be looked at. Selection is cleared and switched off during a preview, so
+  Enter always means "confirm". The threshold is configurable (`strike.confirm_threshold`). Only
   paragraphs where the strike covers text count; selection strikes never need confirming.
+- **A held key finishes one thing.** When a key strikes a selection, or completes, previews or
+  cancels a command, its auto-repeats are ignored. (Otherwise holding Backspace after a selection
+  strike would carry on striking at the cursor.) Repeats are also ignored once a modifier pressed
+  during the hold would change what they do: Option pressed while Backspace takes out spaces
+  would otherwise strike a word.
 
 ### Keyboard reference
 
@@ -115,15 +160,24 @@ Rules:
 |-----|--------|
 | Any printable key | Append text |
 | Enter | New paragraph (strikes the selection if there is one) |
-| Backspace / Delete | Strike the selection; with no selection, Backspace strikes the previous unstruck character |
-| Cmd/Ctrl+B | Toggle bold for subsequent text |
-| Cmd/Ctrl+I | Toggle italic for subsequent text |
+| Tab | Type 8 spaces (`tab_width`). Holding it doesn't repeat |
+| Backspace / Delete | Strike the selection; with no selection, Backspace takes out trailing whitespace and breaks, or else strikes the previous unstruck character |
+| `⌘B` on macOS, Ctrl+B elsewhere | Toggle bold for subsequent text |
+| `⌘I` on macOS, Ctrl+I elsewhere | Toggle italic for subsequent text |
 | Esc | Enter strike-command mode / cancel a pending command |
-| `⌥⌫` (Alt+Backspace) | Same as `Esc w` |
-| `⌘⌫` (Cmd+Backspace) | Same as `Esc p` |
+| `⌥⌫` (Alt+Backspace); also Ctrl+Backspace outside macOS | Same as `Esc w` |
 | ← / → | Flip to the previous / next page |
 
+There is deliberately no shortcut for `Esc p`: striking a paragraph should take a deliberate
+command, and `⌘⌫` and Ctrl+Backspace are habits from editors where they can be undone. `⌘⌫` does
+nothing.
+
+On macOS only Cmd is a shortcut key; Ctrl+letter (the system's Emacs-style editing keys) does
+nothing.
+
 Blocked: paste, drag-and-drop, undo/redo, select-all, and any other browser editing shortcuts.
+Only the mouse selects text: a selection started any other way (Edit → Select All from the menu
+bar, for one) is cancelled, so one key can't strike everything on screen.
 
 ## 3. Display
 
@@ -145,9 +199,18 @@ Blocked: paste, drag-and-drop, undo/redo, select-all, and any other browser edit
 - A monospace grid, 72 columns wide with about 30 lines per page (both configurable). Text
   wraps at whitespace; wide (East Asian) characters take two columns. Line breaks inside a
   paragraph written in another editor are kept as line breaks.
+- Whitespace fills a line up to the margin, and one character more may hang past it: the space
+  before the next line's first word. Any whitespace after that starts the next line, and a cursor
+  after a hanging space is shown at the start of the next line. So every space typed or taken out
+  at the end moves the cursor; if one didn't, the Backspace pressed again because nothing seemed
+  to happen would strike for good.
 - The line being typed (the carriage line) sits at a fixed height about two-thirds of the way
   down. Text scrolls up past it.
-- ← and → flip whole pages backward and forward. Typing snaps the view back to the current page.
+- The live view follows the carriage line. ← and → flip through fixed pages: ← from the live
+  view shows the nearest page with text that has scrolled out of sight, and → past the last such
+  page returns to the live view. Typing, Esc and strikes at the cursor snap back to the live
+  view; a selection strike stays on the page.
+- A selection can only cover the text on screen.
 - Pages are a view concept only; they are not stored in the file.
 - Themes are defined with CSS custom properties. The default theme is "phosphor": green on
   black, with optional glow and scanlines. The monospace font is bundled so the desktop app works
@@ -166,6 +229,8 @@ The status line sits at the bottom of the screen and cannot be selected. It has 
 - **Document info (right), fades while you type** and returns after a pause: save state
   (`saved`, `saving…`, `changed elsewhere — reload`), page number and word count (struck words
   and verbatim blocks are not counted). A save conflict stays visible until it is resolved.
+  Until there is a backend that saves (M3), the save state reads `not saved`. While paging, the
+  page reads `p.2/5`.
 
 The cursor also reflects the current style: it is drawn bold and/or slanted while bold or italic
 is on, so the mode is visible where you are typing, not only in the status line.
@@ -319,14 +384,25 @@ apps/typer-desktop    Tauri 2 app (macOS in v1); its commands call typer-store d
 ### Editor state machine
 
 - `Mode::Typing` or `Mode::StrikeCmd { count, preview }`.
+- The editor keeps a running word count for the blocks before the current paragraph. A new
+  paragraph adds the finished one's count and a strike adjusts it for the paragraphs it changed,
+  so only the current paragraph is counted on each key. It always equals a full count (property
+  tested).
 - Input arrives as an `InputEvent` enum (`Text`, `Enter`, `Backspace`, `Esc`, `ToggleBold`,
-  `ToggleItalic`, `StrikeRange`, …). This keeps the editor independent of any UI and easy to test.
+  `ToggleItalic`, `StrikeRange`, `ReplaceTyped`, …). This keeps the editor independent of any UI and easy to test.
 
 ### Layout
 
 Layout lives in the core crate. It wraps paragraphs into visual lines (each a char range) and
 groups lines into pages. The UI only renders the result. Layout takes the column width and line
 height as parameters so printing can reuse it later.
+
+Each block wraps independently and edits only change the end of the document (typing, whitespace
+and breaks taken out by Backspace, an accent), so after each edit the layout is updated rather
+than redone: only the end is wrapped again. This has to happen after every edit, as it can't
+catch up on several at once.
+Strikes don't affect layout at all. An update always equals a full layout (property tested). So
+the cost of a key press grows with the current paragraph, not with the document.
 
 ### UI input handling
 
@@ -335,16 +411,34 @@ fight.
 
 - The document is rendered as read-only HTML (no `contenteditable`). Each text span is tagged
   with `data-b` (block) and `data-off` (char offset).
-- One hidden `<input>` holds keyboard focus and acts only as a keystroke sink. Autocorrect,
-  autocapitalisation and spellcheck are switched off on it, and it is cleared after every event.
-- Its `beforeinput` events are handled by `inputType` (`insertText`, `insertParagraph`,
-  `deleteContentBackward`, `insertFromPaste`, …). Every one is cancelled with `preventDefault`
-  and mapped to an `InputEvent`; anything not on the list is dropped.
-- `keydown` handles Esc, the arrow keys and the formatting shortcuts, and blocks browser editing
-  shortcuts.
-- Selection is native browser selection on read-only text. When a strike key is pressed,
-  `getSelection()` is mapped to a core range using the data attributes.
-- Composition (IME) events are finalised safely, so full IME support can be added later.
+- One hidden `<input>` is the keystroke sink for text. Autocorrect, autocapitalisation and
+  spellcheck are switched off on it. It sits on top of the cursor, in the same font, because
+  the system places the accent menu, emoji picker and input-method windows at the caret of the
+  focused input. It ignores the mouse.
+- **Text** comes from its `beforeinput` events. Every one is cancelled with `preventDefault`, so
+  the input holds only what typer puts in it; `insertText` becomes `InputEvent::Text` and
+  everything else but an accent choice is dropped.
+- **The accent menu** replaces "the char before the caret", so while a letter can still be
+  accented the input holds exactly that letter, lying over it on screen. In an empty input macOS
+  would add the accent after the letter instead. A choice arrives selecting that letter: as text
+  (`insertText` in Chrome, `insertReplacementText` in WebKit) for a number key or click, or as a
+  composition over it for the arrow keys. Chrome passes on the Esc or Enter that closes a menu
+  with nothing chosen, so those are ignored while the letter just typed is being held. Any other
+  new key press, unless it may belong to an open menu, empties the input and its selection
+  first, so text over the letter is always the menu's.
+- **Keys that don't type** (Enter, Tab, Backspace, Delete, Esc, the arrows, shortcuts) are handled on
+  `keydown`, never through `beforeinput`: WebKit (Safari and the Tauri app) sends no
+  `beforeinput` for Enter in an `<input>`, or for Backspace and its variants when the input is
+  empty.
+- **`keydown` is listened to on the window**, because selecting text with the mouse moves focus
+  out of the input, and focusing the input again clears the selection. So a selection keeps
+  focus until a key is pressed: a strike key maps `getSelection()` to a core range using the
+  data attributes, and a key that types moves focus to the input during `keydown`, in time for
+  that key to be typed.
+- **Composition** (dead keys, accents, IME) can't be cancelled and the engines commit it in
+  different ways, so its text is taken from `compositionend` alone. The input is reset only
+  then, because changing it mid-composition aborts it. `keydown`s belonging to a composition
+  (`isComposing`, or key code 229) are left alone. Full IME support can be added later.
 
 ### Server API (JSON)
 
@@ -374,6 +468,7 @@ Cheap to add now, so accounts can come later without restructuring:
 |-----|---------|---------|
 | `columns` | 72 | Line width |
 | `lines_per_page` | 30 | Page height |
+| `tab_width` | 8 | Spaces typed by Tab |
 | `autosave_ms` | 2000 | Autosave debounce |
 | `theme` | `"phosphor"` | Theme name |
 | `strike.paragraph_count` | `true` | Allow a count before `p` |
@@ -402,6 +497,8 @@ Documented here, not built in v1.
 - **Backspace as the strike-command leader** (`⌫3w`), with a configurable time window before
   digits typed after Backspace are treated as ordinary text.
 - Flipping the default of `strike.count_skips_struck`.
+- An option for Tab to type real tab characters (they would need tab stops in layout, and an
+  encoding that survives Markdown at the start of a paragraph).
 - Un-strike or a grace window, if real use shows a need.
 - IME support, typewriter sounds, word goals and timers, more themes, storage connectors, and
   real authentication.
