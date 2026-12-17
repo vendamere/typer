@@ -4,10 +4,6 @@ Run `just web`, then go through this in **Safari** and **Chrome** at http://127.
 Safari matters most, as the desktop app uses the same engine. Nothing is saved: a reload starts
 again.
 
-Tab doesn't work.
-debounce on space is too sensitive.
-Holding a character just launches the accent picker, holding backspace is fine.
-
 ## Needs a real keyboard, mouse or OS feature
 
 These can't be automated, so start here.
@@ -17,6 +13,10 @@ These can't be automated, so start here.
 - [ ] Press and hold `e`, then choose an accent with a number, with a click, and with the arrows
       then Enter: each gives one `é`-style letter in place of the `e`.
 - [ ] Press and hold `e`, then Esc (also after moving with the arrows): one plain `e`, no strike.
+- [ ] Press and hold `e`, click on the page to close the menu, then Enter: a new paragraph. Esc
+      then starts a strike command.
+- [ ] Type `e`, then a dead key (Option+E) and Esc, then choose `é` any way: it is added after
+      the `e`, never in its place.
 - [X] Double-tap Space after a word: two spaces, not a full stop.
 - [X] Text replacement, smart quotes and autocorrect change nothing.
 - [ ] The emoji picker types one emoji.
@@ -26,7 +26,9 @@ These can't be automated, so start here.
 - [ ] In the accent menu, the arrows, number keys and Esc don't flip pages, type digits or start
       a strike command.
 - [X] Cmd+V, Edit → Paste and dropping text from another app all type nothing.
-- [X] Edit → Undo and Edit → Select All from the menu bar change nothing in the document.
+- [ ] Edit → Undo and Edit → Select All from the menu bar change nothing in the document, both
+      with the focus in the input and after drag-selecting a word: Select All selects nothing,
+      so Backspace then strikes no more than it would have, and a letter typed is added.
 - [X] Switching to another app and back leaves typing working.
 
 ## Typing and formatting
@@ -40,7 +42,9 @@ These can't be automated, so start here.
 
 - [X] Backspace strikes one character, skipping spaces, and stops at the start of the paragraph.
 - [ ] Backspace takes out spaces and tabs at the end of the paragraph. Held, it stops before the
-      word; pressed again, it strikes.
+      word; pressed again, it strikes. Pressing Option during the hold strikes nothing.
+- [ ] At the margin: type to column 72, then spaces. Each space typed or taken out moves the
+      cursor (the first to the start of the next line).
 - [ ] Backspace straight after an accidental Enter puts the cursor back at the end of the
       paragraph before. Held over blank paragraphs, it stops before the word.
 - [X] Option+Backspace strikes a word. Cmd+Backspace does nothing.
@@ -69,6 +73,6 @@ These can't be automated, so start here.
 
 - [X] **Backspace over whitespace** (DESIGN.md §2): decided after testing. Backspace takes out
       whitespace at the end of the document, paragraph breaks included.
-- [ ] **Spaces at the margin:** the cursor stops at column 72, so more spaces there don't show.
-      Is that a problem?
-- [ ] **Paragraph spacing:** an empty paragraph leaves three blank lines. Does that look right?
+- [X] **Spaces at the margin:** decided. One space may hang past the margin; any more wrap onto
+      the next line, and the cursor follows (DESIGN.md §3).
+- [X] **Paragraph spacing:** decided. Kept as it is: an empty paragraph leaves three blank lines.

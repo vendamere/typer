@@ -1,7 +1,10 @@
 //! Layout: wrapping blocks into visual lines on a monospace grid and grouping lines into pages.
 //!
-//! Blocks are separated by one blank line. Paragraphs wrap at whitespace; whitespace at the end
-//! of a line hangs past the margin, and words longer than a line are broken. Line breaks inside
+//! Blocks are separated by one blank line. Paragraphs wrap at whitespace, and words longer than a
+//! line are broken. Whitespace fills a line up to the margin, and one whitespace character more
+//! may hang past it (the space between the last word and the next line's first); any more starts
+//! the next line. A line ending in a hanging character is followed by an empty one, which holds
+//! the cursor, so every character typed or taken out at the end moves it. Line breaks inside
 //! a block (soft breaks from Markdown written elsewhere, or lines of a verbatim block) are kept.
 //! Widths are measured per grapheme cluster with East Asian Width rules, so wide characters
 //! take two columns.
@@ -160,7 +163,8 @@ fn block_text(block: &Block) -> String {
 }
 
 /// Wraps one line of text, returning `(start, end, width)` for each visual line, with char
-/// offsets. The width includes hanging whitespace.
+/// offsets. The width leaves out a hanging whitespace character, so it is at most `columns`
+/// unless a single grapheme is wider than that.
 fn wrap(text: &str, columns: usize) -> Vec<(usize, usize, usize)> {
     struct Grapheme {
         start: usize,
@@ -182,10 +186,24 @@ fn wrap(text: &str, columns: usize) -> Vec<(usize, usize, usize)> {
     let mut out = Vec::new();
     let mut line_start = 0;
     let mut width = 0;
+    // The line ends in a whitespace character past the margin, so nothing more fits on it.
+    let mut hanging = false;
     let mut i = 0;
     while i < graphemes.len() {
         if graphemes[i].ws {
-            width += graphemes[i].width;
+            let g = &graphemes[i];
+            if hanging {
+                out.push((line_start, g.start, width));
+                line_start = g.start;
+                width = 0;
+                hanging = false;
+            }
+            // On an empty line it is placed even if it is wider than the line.
+            if width == 0 || width + g.width <= columns {
+                width += g.width;
+            } else {
+                hanging = true;
+            }
             i += 1;
             continue;
         }
@@ -195,10 +213,11 @@ fn wrap(text: &str, columns: usize) -> Vec<(usize, usize, usize)> {
         }
         let word = &graphemes[word_start..i];
         let word_width: usize = word.iter().map(|g| g.width).sum();
-        if width + word_width <= columns {
+        if !hanging && width + word_width <= columns {
             width += word_width;
             continue;
         }
+        hanging = false;
         if word[0].start > line_start {
             out.push((line_start, word[0].start, width));
             line_start = word[0].start;
@@ -219,6 +238,9 @@ fn wrap(text: &str, columns: usize) -> Vec<(usize, usize, usize)> {
         }
     }
     out.push((line_start, len, width));
+    if hanging {
+        out.push((len, len, 0));
+    }
     out
 }
 
@@ -241,11 +263,32 @@ mod tests {
     }
 
     #[test]
-    fn wraps_at_whitespace_with_hanging_spaces() {
+    fn wraps_at_whitespace_with_one_hanging_char() {
         assert_eq!(wrapped("aaa bbb ccc", 7), ["aaa bbb ", "ccc"]);
         assert_eq!(wrapped("aaa    bbb", 6), ["aaa    ", "bbb"]);
         assert_eq!(wrapped("exactly", 7), ["exactly"]);
         assert_eq!(wrapped("", 7), [""]);
+    }
+
+    #[test]
+    fn whitespace_past_the_hanging_char_starts_the_next_line() {
+        assert_eq!(wrapped("aaa      bbb", 6), ["aaa    ", "  bbb"]);
+        assert_eq!(wrapped("aa        ", 3), ["aa  ", "    ", "  "]);
+    }
+
+    #[test]
+    fn a_line_ending_in_a_hanging_char_is_followed_by_an_empty_one() {
+        assert_eq!(wrap("exactly ", 7), [(0, 8, 7), (8, 8, 0)]);
+        assert_eq!(wrapped("exactly  ", 7), ["exactly ", " "]);
+        assert_eq!(wrapped("abc ", 7), ["abc "]);
+    }
+
+    #[test]
+    fn whitespace_wider_than_a_line_still_takes_one() {
+        assert_eq!(
+            wrapped("\u{3000}\u{3000}\u{3000}", 1),
+            ["\u{3000}\u{3000}", "\u{3000}"]
+        );
     }
 
     #[test]

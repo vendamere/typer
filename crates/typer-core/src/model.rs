@@ -210,7 +210,12 @@ impl Paragraph {
         let mut cells = self.cells();
         let mut changed = false;
         for unit in strikeable(&units_of(&cells), range) {
-            for cell in &mut cells[unit.start..unit.end] {
+            // Whitespace in a cluster (a space carrying a combining mark) can't be struck: it
+            // takes its style from its neighbours.
+            for cell in cells[unit.start..unit.end]
+                .iter_mut()
+                .filter(|c| !c.is_ws())
+            {
                 changed |= !cell.style.struck;
                 cell.style.struck = true;
             }
@@ -402,11 +407,17 @@ fn units_of(cells: &[Cell]) -> Vec<Unit> {
             let mut offset = start;
             for grapheme in text.graphemes(true) {
                 let end = offset + grapheme.chars().count();
+                let ws = grapheme.chars().all(char::is_whitespace);
                 units.push(Unit {
                     start: offset,
                     end,
-                    ws: grapheme.chars().all(char::is_whitespace),
-                    struck: cells[offset..end].iter().all(|c| c.style.struck),
+                    ws,
+                    // A cluster mixing whitespace and marks is judged on the marks, the only
+                    // chars a strike can change.
+                    struck: cells[offset..end]
+                        .iter()
+                        .filter(|c| ws || !c.is_ws())
+                        .all(|c| c.style.struck),
                 });
                 offset = end;
             }

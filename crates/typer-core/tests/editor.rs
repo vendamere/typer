@@ -310,6 +310,19 @@ fn backspace_strikes_whole_grapheme_clusters() {
     assert_eq!(saved(&ed), "a~e\u{301}👨‍👩‍👧~");
 }
 
+/// A mark typed after a space joins it in one cluster. Only the mark can be struck, and once it
+/// is, Backspace moves on rather than striking it again for ever.
+#[test]
+fn backspace_moves_past_a_space_carrying_a_mark() {
+    let mut ed = typed("ab \u{301}");
+    assert!(ed.handle(Backspace), "strikes the mark");
+    assert!(ed.handle(Backspace), "strikes b");
+    assert!(ed.handle(Backspace), "strikes a");
+    assert!(!ed.handle(Backspace), "nothing left");
+    assert!(ed.document().paragraph(0).unwrap().is_fully_struck());
+    assert_eq!(reloaded(&ed), ed.document().clone());
+}
+
 #[test]
 fn backspace_strikes_whole_verbatim_tokens() {
     let mut ed = Editor::new(parse("See [the docs](x)"), StrikeConfig::default());
@@ -803,7 +816,7 @@ fn a_motion_key_is_never_replaceable() {
 fn any_event() -> impl Strategy<Value = InputEvent> {
     let pos = || (0usize..8, 0usize..24).prop_map(|(block, offset)| Pos::new(block, offset));
     prop_oneof![
-        6 => "[a-c .!\u{301}\u{65e5}]{1,6}".prop_map(Text),
+        6 => "[a-ce .!\u{301}\u{65e5}]{1,6}".prop_map(Text),
         2 => "[0-9cwsp]".prop_map(Text),
         4 => Just(Enter),
         1 => Just(Tab),
@@ -885,8 +898,19 @@ proptest! {
                     ReplaceTyped(_) => {
                         proptest::prop_assert!(fresh_letter);
                         let mut now = after[last].1.chars();
-                        now.next_back();
+                        let new = now.next_back().unwrap();
                         prop_assert_eq!(now.as_str(), kept.as_str());
+                        // Checked against a table of its own, not the editor's.
+                        let base = match new {
+                            'à' => 'a',
+                            'ç' => 'c',
+                            'é' => 'e',
+                            _ => new,
+                        };
+                        proptest::prop_assert!(
+                            base == removed && new != removed,
+                            "{removed:?} became {new:?}"
+                        );
                     }
                     _ => proptest::prop_assert!(false, "{:?} changed written text", event),
                 }

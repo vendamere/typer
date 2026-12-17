@@ -1,8 +1,8 @@
 # typer
 
 A writing app that works like a typewriter. You can only add text at the end of the document,
-and the only correction is striking text through. typer is for fluid, forward writing; real
-editing happens later, in another app or on paper.
+and written words can only be corrected by striking them through. typer is for fluid, forward
+writing; real editing happens later, in another app or on paper.
 
 - Append-only writing with a fixed carriage line and an 80s phosphor-terminal look.
 - Backspace takes out spaces and line breaks at the end; words can only be struck.

@@ -49,17 +49,38 @@ fn an_empty_paragraph_is_one_empty_line_holding_the_cursor() {
 }
 
 #[test]
-fn the_cursor_follows_trailing_spaces_up_to_the_margin() {
+fn the_cursor_follows_trailing_spaces_past_the_margin() {
     let mut ed = Editor::new(Document::default(), StrikeConfig::default());
     ed.handle(InputEvent::Text("abc  ".into()));
     assert_eq!(
         layout(ed.document(), 72, 30).cursor,
         Cursor { line: 0, column: 5 }
     );
+    // The second space hangs, so the cursor is at the start of the next line.
     assert_eq!(
         layout(ed.document(), 4, 30).cursor,
-        Cursor { line: 0, column: 4 }
+        Cursor { line: 1, column: 0 }
     );
+}
+
+/// Backspace can take out whitespace without striking, so each removal has to show: otherwise
+/// the next press, made because nothing seemed to happen, strikes for good.
+#[test]
+fn every_whitespace_char_at_the_end_moves_the_cursor() {
+    for columns in 1..12 {
+        for word in ["", "x", "xxx", "xxxxxxxxxxxxxxxxxxxx", "日本"] {
+            let mut ed = Editor::new(Document::default(), StrikeConfig::default());
+            ed.handle(InputEvent::Text(word.into()));
+            let mut cursors = vec![layout(ed.document(), columns, 30).cursor];
+            for space in [" ", "\u{a0}", " ", "\u{3000}", " ", " ", " ", " ", " ", " "].repeat(3) {
+                ed.handle(InputEvent::Text(space.into()));
+                cursors.push(layout(ed.document(), columns, 30).cursor);
+            }
+            for pair in cursors.windows(2) {
+                assert_ne!(pair[0], pair[1], "{word:?} in {columns} columns");
+            }
+        }
+    }
 }
 
 #[test]
@@ -184,12 +205,13 @@ proptest! {
         columns in 1usize..20,
         events in proptest::collection::vec(any_event(), 0..10),
     ) {
+        // A document with no blocks at all, before the editor adds the paragraph it types into.
         let mut updated = layout(&Document::default(), columns, 7);
         let mut ed = Editor::new(Document::default(), StrikeConfig::default());
         for event in events {
             ed.handle(event);
+            updated.update(ed.document());
+            prop_assert_eq!(&updated, &layout(ed.document(), columns, 7));
         }
-        updated.update(ed.document());
-        prop_assert_eq!(&updated, &layout(ed.document(), columns, 7));
     }
 }

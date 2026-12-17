@@ -138,6 +138,27 @@ impl Session {
         self.swallow_repeat = false;
     }
 
+    /// Whether the accent menu is probably open, so keys may belong to it.
+    pub fn accent_menu_open(&self) -> bool {
+        self.accent_menu
+    }
+
+    /// Input that isn't text typed or the accent menu's (a new key press, a dead key, the
+    /// mouse): it ends the chance to accent the letter just typed, without cancelling a pending
+    /// command.
+    pub fn other_input(&mut self) {
+        if *self.editor.mode() == Mode::Typing && self.editor.just_typed().is_some() {
+            self.editor.handle(InputEvent::OtherKey);
+        }
+    }
+
+    /// The mouse was used or the window lost focus, either of which closes the accent menu
+    /// without a choice.
+    pub fn accent_menu_closed(&mut self) {
+        self.accent_menu = false;
+        self.other_input();
+    }
+
     /// Flips pages. While a command is pending the arrow cancels it instead, except during a
     /// preview, which can be paged through before confirming.
     pub fn flip(&mut self, direction: Flip) {
@@ -406,6 +427,35 @@ mod tests {
             assert_eq!(*s.editor().mode(), Mode::Typing);
             assert!(!s.close_accent_menu(key), "only once");
         }
+    }
+
+    #[test]
+    fn a_menu_closed_by_the_mouse_leaves_esc_and_enter_alone() {
+        for key in ["Escape", "Enter"] {
+            let mut s = session(1);
+            text(&mut s, "e");
+            s.key_repeated("e");
+            s.accent_menu_closed();
+            assert!(!s.close_accent_menu(key), "{key}");
+            assert_eq!(s.editor().just_typed(), None, "{key}");
+        }
+    }
+
+    #[test]
+    fn other_input_ends_the_chance_to_accent_but_not_a_command() {
+        let mut s = session(1);
+        text(&mut s, "e");
+        s.other_input();
+        assert_eq!(s.editor().just_typed(), None);
+        command(&mut s, "2");
+        s.other_input();
+        assert_eq!(
+            *s.editor().mode(),
+            Mode::StrikeCmd {
+                count: Some(2),
+                preview: None
+            }
+        );
     }
 
     #[test]

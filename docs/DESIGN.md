@@ -68,11 +68,14 @@ On macOS, holding a letter opens a menu of accents, and choosing one replaces th
 is allowed as the only exception to "no rewriting", because it is one key press finishing:
 
 - only the character just typed,
-- only before any other input (typing, any other key, a strike, paging),
+- only before any other input (typing, any other key press including a dead key, a strike,
+  paging, the mouse),
 - only with an accented form of the same letter (`e` to `é`, also `a` to `æ`, `s` to `ß` and the
-  like), and only once.
+  like), and only once. A choice the menu offers that isn't in typer's table is dropped, never
+  added after the letter.
 
-Closing the menu with Esc or Enter leaves the letter as it is and does nothing else.
+Closing the menu with Esc or Enter leaves the letter as it is and does nothing else. Closing it
+with the mouse, or by switching to another app, leaves Esc and Enter as ordinary keys.
 
 ### Strike-through
 
@@ -147,7 +150,9 @@ Rules:
   paragraphs where the strike covers text count; selection strikes never need confirming.
 - **A held key finishes one thing.** When a key strikes a selection, or completes, previews or
   cancels a command, its auto-repeats are ignored. (Otherwise holding Backspace after a selection
-  strike would carry on striking at the cursor.)
+  strike would carry on striking at the cursor.) Repeats are also ignored once a modifier pressed
+  during the hold would change what they do: Option pressed while Backspace takes out spaces
+  would otherwise strike a word.
 
 ### Keyboard reference
 
@@ -171,6 +176,8 @@ On macOS only Cmd is a shortcut key; Ctrl+letter (the system's Emacs-style editi
 nothing.
 
 Blocked: paste, drag-and-drop, undo/redo, select-all, and any other browser editing shortcuts.
+Only the mouse selects text: a selection started any other way (Edit → Select All from the menu
+bar, for one) is cancelled, so one key can't strike everything on screen.
 
 ## 3. Display
 
@@ -192,6 +199,11 @@ Blocked: paste, drag-and-drop, undo/redo, select-all, and any other browser edit
 - A monospace grid, 72 columns wide with about 30 lines per page (both configurable). Text
   wraps at whitespace; wide (East Asian) characters take two columns. Line breaks inside a
   paragraph written in another editor are kept as line breaks.
+- Whitespace fills a line up to the margin, and one character more may hang past it: the space
+  before the next line's first word. Any whitespace after that starts the next line, and a cursor
+  after a hanging space is shown at the start of the next line. So every space typed or taken out
+  at the end moves the cursor; if one didn't, the Backspace pressed again because nothing seemed
+  to happen would strike for good.
 - The line being typed (the carriage line) sits at a fixed height about two-thirds of the way
   down. Text scrolls up past it.
 - The live view follows the carriage line. ← and → flip through fixed pages: ← from the live
@@ -411,7 +423,9 @@ fight.
   would add the accent after the letter instead. A choice arrives selecting that letter: as text
   (`insertText` in Chrome, `insertReplacementText` in WebKit) for a number key or click, or as a
   composition over it for the arrow keys. Chrome passes on the Esc or Enter that closes a menu
-  with nothing chosen, so those are ignored while the letter just typed is being held.
+  with nothing chosen, so those are ignored while the letter just typed is being held. Any other
+  new key press, unless it may belong to an open menu, empties the input and its selection
+  first, so text over the letter is always the menu's.
 - **Keys that don't type** (Enter, Tab, Backspace, Delete, Esc, the arrows, shortcuts) are handled on
   `keydown`, never through `beforeinput`: WebKit (Safari and the Tauri app) sends no
   `beforeinput` for Enter in an `<input>`, or for Backspace and its variants when the input is

@@ -419,10 +419,144 @@ async fn other_replacements_never_rewrite() {
     screen.sink().set_selection_range(0, 1).unwrap();
     screen.input("insertReplacementText", "a").await;
     assert_eq!(screen.text_of(".row"), "cafe");
-    // Typing over a stray selection in the input is still typing.
+}
+
+#[wasm_bindgen_test]
+async fn an_accent_not_in_the_table_is_dropped() {
+    for kind in ["insertText", "insertReplacementText"] {
+        let screen = Screen::open("").await;
+        screen.type_text("cafe").await;
+        screen.sink().set_selection_range(0, 1).unwrap();
+        assert!(!screen.input(kind, "ẹ").await);
+        assert_eq!(screen.text_of(".row"), "cafe", "{kind}");
+    }
+}
+
+/// Edit → Select All in the input selects the letter just typed, as an accent choice would.
+#[wasm_bindgen_test]
+async fn a_key_pressed_over_a_selection_in_the_input_types() {
+    for typed in ["é", "e", "x"] {
+        let screen = Screen::open("").await;
+        screen.type_text("cafe").await;
+        screen.sink().select();
+        screen.key(typed).await;
+        screen.type_text(typed).await;
+        assert_eq!(screen.text_of(".row"), format!("cafe{typed}"));
+    }
+}
+
+#[wasm_bindgen_test]
+async fn a_dead_key_ends_the_chance_to_accent() {
+    let screen = Screen::open("").await;
+    screen.type_text("e").await;
+    screen.press("Dead", |init| init.set_key_code(229)).await;
+    assert_eq!(screen.sink().value(), "");
+    screen.sink().set_selection_range(0, 0).unwrap();
+    screen.input("insertText", "é").await;
+    assert_eq!(screen.text_of(".row"), "eé");
+}
+
+fn composition(sink: &HtmlInputElement, name: &str, data: &str) {
+    let init = CompositionEventInit::new();
+    init.set_data(data);
+    init.set_bubbles(true);
+    let event = web_sys::CompositionEvent::new_with_event_init_dict(name, &init).unwrap();
+    sink.dispatch_event(&event).unwrap();
+}
+
+/// The accent menu's arrow keys compose over the letter held.
+#[wasm_bindgen_test]
+async fn an_accent_chosen_with_the_arrows_replaces_the_letter() {
+    let screen = Screen::open("").await;
+    screen.type_text("cafe").await;
+    screen.press("e", |init| init.set_repeat(true)).await;
     screen.sink().set_selection_range(0, 1).unwrap();
-    screen.input("insertText", "x").await;
-    assert_eq!(screen.text_of(".row"), "cafex");
+    composition(&screen.sink(), "compositionstart", "");
+    screen
+        .press("ArrowDown", |init| init.set_key_code(229))
+        .await;
+    composition(&screen.sink(), "compositionend", "é");
+    screen.settle().await;
+    assert_eq!(screen.text_of(".row"), "café");
+}
+
+/// Changing the input during a composition would abort it, so it is left alone until the
+/// composition has finished.
+#[wasm_bindgen_test]
+async fn the_input_is_left_alone_during_a_composition() {
+    let screen = Screen::open("").await;
+    screen.type_text("x").await;
+    composition(&screen.sink(), "compositionstart", "");
+    screen.sink().set_value("´");
+    screen.press("e", |init| init.set_key_code(229)).await;
+    assert_eq!(screen.sink().value(), "´");
+    screen.sink().set_value("é");
+    composition(&screen.sink(), "compositionend", "é");
+    screen.settle().await;
+    assert_eq!(screen.text_of(".row"), "xé");
+    assert_eq!(screen.sink().value(), "é", "not yet");
+    next_task().await;
+    assert_eq!(screen.sink().value(), "");
+}
+
+/// Only the mouse selects: Edit → Select All, then a strike key, would strike all on screen.
+#[wasm_bindgen_test]
+async fn only_the_mouse_can_select() {
+    let screen = Screen::open("one\ntwo\n").await;
+    let selectstart = |target: &web_sys::EventTarget| {
+        let init = web_sys::EventInit::new();
+        init.set_bubbles(true);
+        init.set_cancelable(true);
+        let event = web_sys::Event::new_with_event_init_dict("selectstart", &init).unwrap();
+        target.dispatch_event(&event).unwrap()
+    };
+    let sheet = screen.find(".sheet");
+    assert!(!selectstart(&sheet), "no button down");
+    mouse(&sheet, "mousedown");
+    assert!(selectstart(&sheet), "dragging");
+    mouse(&sheet, "mouseup");
+    assert!(!selectstart(&sheet), "button released");
+    assert!(selectstart(&screen.sink()), "the input's own selection");
+}
+
+/// The handlers read nothing but the event name, so a plain event stands in for a mouse event.
+fn mouse(target: &web_sys::EventTarget, name: &str) {
+    let init = web_sys::EventInit::new();
+    init.set_bubbles(true);
+    let event = web_sys::Event::new_with_event_init_dict(name, &init).unwrap();
+    target.dispatch_event(&event).unwrap();
+}
+
+#[wasm_bindgen_test]
+async fn an_accent_menu_closed_with_the_mouse_leaves_enter_and_esc_alone() {
+    let screen = Screen::open("").await;
+    screen.type_text("cafe").await;
+    screen.press("e", |init| init.set_repeat(true)).await;
+    mouse(&screen.find(".sheet"), "mousedown");
+    mouse(&screen.find(".sheet"), "mouseup");
+    screen.settle().await;
+    screen.key("Enter").await;
+    screen.type_text("zq").await;
+    assert_eq!(screen.all(".row")[20].text_content().unwrap(), "zq");
+    screen.key("Escape").await;
+    assert_eq!(screen.text_of(".indicators"), "STRIKE _");
+}
+
+#[wasm_bindgen_test]
+async fn a_modifier_pressed_during_a_held_key_changes_nothing() {
+    let screen = Screen::open("word    \n").await;
+    screen.key("Backspace").await;
+    screen.key("Alt").await;
+    for _ in 0..5 {
+        screen
+            .press("Backspace", |init| {
+                init.set_repeat(true);
+                init.set_alt_key(true);
+            })
+            .await;
+    }
+    assert_eq!(screen.text_of(".row .struck"), "");
+    assert_eq!(screen.text_of(".row"), "word   ");
 }
 
 #[wasm_bindgen_test]

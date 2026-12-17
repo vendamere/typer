@@ -44,6 +44,10 @@ struct Controller {
     writing: RwSignal<bool>,
     pause: StoredValue<Option<TimeoutHandle>>,
     composition: StoredValue<Option<Composition>>,
+    /// What the key last pressed (not a modifier) did. Its auto-repeats must do the same.
+    held: StoredValue<Option<Action>>,
+    /// A mouse button is down, so the document's selection may change.
+    mouse_down: StoredValue<bool>,
     sink: NodeRef<html::Input>,
     sheet: NodeRef<html::Div>,
     platform: Platform,
@@ -142,9 +146,29 @@ impl Controller {
             .map_or(Selected::Nothing, |sheet| selection::selected(&sheet))
     }
 
+    /// Input other than text and the accent menu's: unless the menu is open, the letter just
+    /// typed can no longer be accented, and leaves the input. That also drops any selection in
+    /// the input (Edit → Select All), which would make the next text look like an accent choice.
+    fn other_input(self) {
+        if self.session.with_untracked(Session::accent_menu_open) {
+            return;
+        }
+        if self
+            .session
+            .with_untracked(|s| s.editor().just_typed().is_some())
+        {
+            self.session.update(Session::other_input);
+        }
+        self.sync_sink();
+    }
+
     fn keydown(self, ev: KeyboardEvent) {
         if ev.is_composing() || ev.key_code() == KEY_CODE_COMPOSING {
-            // The key belongs to the input method, including an Enter or Esc that ends it.
+            // The key belongs to the input method, including an Enter or Esc that ends it. A
+            // new one, such as a dead key, is other input.
+            if !ev.repeat() {
+                self.other_input();
+            }
             self.focus_sink();
             return;
         }
@@ -171,15 +195,22 @@ impl Controller {
                 self.session.update(|s| s.key_repeated(&key));
             }
             // Esc and the toggles would just flicker on and off, and a held Tab would add
-            // eight spaces that can't be taken back on every repeat.
+            // eight spaces that can't be taken back on every repeat. A modifier pressed during
+            // the hold changes what the repeats would do (Option turns Backspace taking out
+            // spaces into striking a word), and nobody pressed for that.
             if matches!(action, Action::Edit(_))
+                || self.held.with_value(|held| held.as_ref() != Some(&action))
                 || self.session.with_untracked(Session::swallows_repeat)
             {
                 ev.prevent_default();
                 return;
             }
-        } else if self.session.with_untracked(Session::swallows_repeat) {
-            self.session.update(Session::fresh_press);
+        } else {
+            self.held.set_value(Some(action.clone()));
+            if self.session.with_untracked(Session::swallows_repeat) {
+                self.session.update(Session::fresh_press);
+            }
+            self.other_input();
         }
 
         if matches!(key.as_str(), "Escape" | "Enter")
@@ -244,13 +275,20 @@ impl Controller {
             return;
         }
         let Some(text) = ev.data() else { return };
-        if self.over_letter() && self.can_replace_typed(&text) {
-            self.composition.update_value(|composition| {
-                if let Some(composition) = composition {
-                    composition.replaced_with = Some(text.clone());
-                }
-            });
-            self.apply(InputEvent::ReplaceTyped(text));
+        // Every key press empties the input's selection, so text over the letter is the accent
+        // menu's choice.
+        if self.over_letter() {
+            if self.can_replace_typed(&text) {
+                self.composition.update_value(|composition| {
+                    if let Some(composition) = composition {
+                        composition.replaced_with = Some(text.clone());
+                    }
+                });
+                self.apply(InputEvent::ReplaceTyped(text));
+            } else {
+                // A form not in the table: it mustn't be added after the letter instead.
+                self.sync_sink();
+            }
         } else if kind == "insertText" {
             self.apply(InputEvent::Text(text));
         } else {
@@ -274,8 +312,11 @@ impl Controller {
                 composition.map_or((false, None), |c| (c.over_letter, c.replaced_with));
             if replaced_with.as_ref() == Some(&text) {
                 // Already applied.
-            } else if over_letter && self.can_replace_typed(&text) {
-                self.apply(InputEvent::ReplaceTyped(text));
+            } else if over_letter {
+                // The accent menu's choice. One not in the table is dropped.
+                if self.can_replace_typed(&text) {
+                    self.apply(InputEvent::ReplaceTyped(text));
+                }
             } else {
                 self.apply(InputEvent::Text(text));
             }
@@ -309,10 +350,45 @@ impl Controller {
         }
     }
 
+    /// The mouse, or another app, closes the accent menu without a choice, so the next Esc or
+    /// Enter is an ordinary key again.
+    fn menu_closed(self) {
+        if self
+            .session
+            .with_untracked(|s| s.accent_menu_open() || s.editor().just_typed().is_some())
+        {
+            self.session.update(Session::accent_menu_closed);
+            self.sync_sink();
+        }
+    }
+
+    /// Only the mouse selects text: a selection by any other means (Edit → Select All) could
+    /// strike everything on screen with one key.
+    fn selectstart(self, ev: web_sys::Event) {
+        let in_sink = self
+            .sink
+            .get_untracked()
+            .zip(ev.target())
+            .is_some_and(|(sink, target)| AsRef::<web_sys::EventTarget>::as_ref(&sink) == &target);
+        if !in_sink && !self.mouse_down.get_value() {
+            ev.prevent_default();
+        }
+    }
+
     fn listen(self) {
         let listeners = [
             window_event_listener(ev::keydown, move |ev| self.keydown(ev)),
             window_event_listener(ev::click, move |_| self.click()),
+            window_event_listener(ev::mousedown, move |_| {
+                self.mouse_down.set_value(true);
+                self.menu_closed();
+            }),
+            window_event_listener(ev::mouseup, move |_| self.mouse_down.set_value(false)),
+            window_event_listener(ev::blur, move |_| {
+                self.mouse_down.set_value(false);
+                self.menu_closed();
+            }),
+            window_event_listener(ev::selectstart, move |ev| self.selectstart(ev)),
             window_event_listener(ev::paste, |ev| ev.prevent_default()),
             window_event_listener(ev::cut, |ev| ev.prevent_default()),
             window_event_listener(ev::drop, |ev| ev.prevent_default()),
@@ -339,6 +415,8 @@ pub fn Writer(doc: Document) -> impl IntoView {
         writing: RwSignal::new(false),
         pause: StoredValue::new(None),
         composition: StoredValue::new(None),
+        held: StoredValue::new(None),
+        mouse_down: StoredValue::new(false),
         sink: NodeRef::new(),
         sheet: NodeRef::new(),
         platform: Platform::from_user_agent(&user_agent),
