@@ -376,7 +376,7 @@ async fn a_viewer_picks_up_new_versions() {
 async fn text_kept_in_the_browser_is_resumed_when_it_carries_on() {
     let backend = backend("t-resume", "Saved");
     let version = backend.load("t-resume").await.unwrap().version;
-    let draft = serde_json(&version, "typer 1\nSaved and then some\n");
+    let draft = draft_json(&version, "typer 1\nSaved and then some\n");
     local_storage()
         .set_item("typer:draft:t-resume", &draft)
         .unwrap();
@@ -400,7 +400,7 @@ async fn text_kept_in_the_browser_is_resumed_when_it_carries_on() {
 #[wasm_bindgen_test]
 async fn text_kept_in_the_browser_becomes_a_copy_when_the_server_moved_on() {
     let backend = backend("t-stale", "Old");
-    let draft = serde_json("v-gone", "typer 1\nOld, continued offline\n");
+    let draft = draft_json("v-gone", "typer 1\nOld, continued offline\n");
     local_storage()
         .set_item("typer:draft:t-stale", &draft)
         .unwrap();
@@ -440,11 +440,6 @@ fn local_storage() -> web_sys::Storage {
 }
 
 /// A draft as `storage` keeps it.
-fn serde_json(base: &str, text: &str) -> String {
-    let escape = |s: &str| {
-        s.replace('\\', "\\\\")
-            .replace('"', "\\\"")
-            .replace('\n', "\\n")
-    };
-    format!(r#"{{"base":"{}","text":"{}"}}"#, escape(base), escape(text))
+fn draft_json(base: &str, text: &str) -> String {
+    serde_json::json!({ "base": base, "text": text }).to_string()
 }

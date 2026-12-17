@@ -17,6 +17,8 @@ pub fn StatusLine(
     name: Option<String>,
 ) -> impl IntoView {
     let indicators = Memo::new(move |_| session.with(indicators));
+    // The name doesn't change, so it is shortened once rather than on every key.
+    let name = name.map(|name| shortened(&name));
     let info =
         Memo::new(move |_| save.with(|save| session.with(|s| info(s, save, name.as_deref()))));
     let live = Memo::new(move |_| session.with(Session::is_live));
@@ -52,6 +54,7 @@ fn indicators(session: &Session) -> String {
     out
 }
 
+/// `name` is shown as it is, so it should already be `shortened`.
 fn info(session: &Session, save: &SaveState, name: Option<&str>) -> String {
     let page = session.page_number();
     let page = if session.is_live() {
@@ -61,9 +64,7 @@ fn info(session: &Session, save: &SaveState, name: Option<&str>) -> String {
     };
     let words = session.words();
     let unit = if words == 1 { "word" } else { "words" };
-    let name = name
-        .map(|name| format!("{} · ", shortened(name)))
-        .unwrap_or_default();
+    let name = name.map(|name| format!("{name} · ")).unwrap_or_default();
     format!(
         "{name}{} · {page} · {} {unit}",
         save.label(),

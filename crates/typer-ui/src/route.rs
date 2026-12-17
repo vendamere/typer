@@ -64,16 +64,15 @@ pub fn decode(s: &str) -> Option<String> {
     let mut bytes = Vec::with_capacity(s.len());
     let mut rest = s.bytes();
     while let Some(byte) = rest.next() {
-        match byte {
-            b'%' => {
-                let hex = [rest.next()?, rest.next()?];
-                let hex = std::str::from_utf8(&hex).ok()?;
-                bytes.push(u8::from_str_radix(hex, 16).ok()?);
-            }
-            b'/' => return None,
-            _ => bytes.push(byte),
+        if byte == b'%' {
+            let hex = [rest.next()?, rest.next()?];
+            let hex = std::str::from_utf8(&hex).ok()?;
+            bytes.push(u8::from_str_radix(hex, 16).ok()?);
+        } else {
+            bytes.push(byte);
         }
     }
+    // A `/`, typed or encoded, would make it more than one segment.
     String::from_utf8(bytes).ok().filter(|s| !s.contains('/'))
 }
 

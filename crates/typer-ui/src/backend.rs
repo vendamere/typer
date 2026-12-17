@@ -7,10 +7,11 @@ use std::{
     rc::Rc,
 };
 
+use serde::Deserialize;
 use typer_core::{Document, format, markdown};
 
 /// A document in the list.
-#[derive(Clone, Debug, PartialEq)]
+#[derive(Clone, Debug, PartialEq, Deserialize)]
 pub struct DocInfo {
     pub id: String,
     /// Milliseconds since the Unix epoch.
@@ -18,14 +19,15 @@ pub struct DocInfo {
 }
 
 /// A document's stored text (native format) and version.
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq, Eq, Deserialize)]
 pub struct Loaded {
+    #[serde(rename = "content")]
     pub text: String,
     pub version: String,
 }
 
 /// A lease to write a document, and the document's version when it was claimed.
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq, Eq, Deserialize)]
 pub struct Claimed {
     pub lease: String,
     pub version: String,

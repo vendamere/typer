@@ -53,10 +53,11 @@ pub fn DocumentList<B: Backend>(backend: B) -> impl IntoView {
                 {list
                     .into_iter()
                     .map(|doc| {
+                        let modified = js_sys::Date::new(&JsValue::from_f64(doc.modified));
                         view! {
                             <li>
                                 <a class="name" href=route::write_url(&doc.id)>{doc.id.clone()}</a>
-                                <span class="dim">{local_time(doc.modified)}</span>
+                                <span class="dim">{local_time(&modified, ':')}</span>
                                 <a class="dim" href=route::view_url(&doc.id)>"view"</a>
                             </li>
                         }
@@ -88,11 +89,10 @@ pub fn DocumentList<B: Backend>(backend: B) -> impl IntoView {
     }
 }
 
-/// Milliseconds since the epoch as local `YYYY-MM-DD HH:MM`.
-fn local_time(ms: f64) -> String {
-    let date = js_sys::Date::new(&JsValue::from_f64(ms));
+/// A date as local `YYYY-MM-DD HH:MM`, with `time_sep` between the hours and minutes.
+pub fn local_time(date: &js_sys::Date, time_sep: char) -> String {
     format!(
-        "{:04}-{:02}-{:02} {:02}:{:02}",
+        "{:04}-{:02}-{:02} {:02}{time_sep}{:02}",
         date.get_full_year(),
         date.get_month() + 1,
         date.get_date(),

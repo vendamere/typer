@@ -12,9 +12,10 @@ use wasm_bindgen::JsValue;
 
 use crate::autosave::{self, DraftPlan, SaveState, Sync};
 use crate::backend::{Backend, BackendError, Loaded};
+use crate::list::local_time;
 use crate::route;
 use crate::session::{COLUMNS, LINES_PER_PAGE, Session};
-use crate::storage::{self, Draft};
+use crate::storage;
 use crate::writer::Writer;
 
 /// How often things happen. The defaults are DESIGN.md's; the DOM tests shorten them.
@@ -94,8 +95,7 @@ pub fn DocumentPage<B: Backend>(
             }
         });
     }
-    move || {
-        match opened.get() {
+    move || match opened.get() {
         None => view! { <p class="message">"opening…"</p> }.into_any(),
         Some(Err(error)) => view! {
             <div class="message">
@@ -105,10 +105,9 @@ pub fn DocumentPage<B: Backend>(
         }
         .into_any(),
         Some(Ok(opened)) => {
-            view! { <Open backend=backend.get_value() id=id.clone() opened=opened timings=timings /> }
+            view! { <Open backend=backend id=id.clone() opened=opened timings=timings /> }
                 .into_any()
         }
-    }
     }
 }
 
@@ -148,8 +147,7 @@ async fn open<B: Backend>(backend: &B, id: &str, access: Access) -> Result<Opene
     };
 
     // Text this browser kept because it couldn't be saved.
-    let mut text = loaded.text.clone();
-    let mut unsaved = false;
+    let mut resumed = None;
     let mut notice = None;
     if let Some(draft) = storage::draft(id) {
         let plan = autosave::draft_plan(
@@ -161,15 +159,23 @@ async fn open<B: Backend>(backend: &B, id: &str, access: Access) -> Result<Opene
         );
         match plan {
             DraftPlan::Discard => storage::clear_draft(id),
-            DraftPlan::Resume if format::parse(&draft.text).is_ok() => {
-                text = draft.text;
-                unsaved = true;
-                notice = Some("recovered text that hadn't been saved".to_owned());
-            }
-            _ => notice = Some(save_copy(backend, id, &draft.text).await),
+            DraftPlan::Resume => match format::parse(&draft.text) {
+                Ok(doc) => {
+                    resumed = Some(doc);
+                    notice = Some("recovered text that hadn't been saved".to_owned());
+                }
+                Err(_) => notice = Some(save_copy(backend, id, &draft.text).await),
+            },
+            DraftPlan::Copy => notice = Some(save_copy(backend, id, &draft.text).await),
         }
     }
-    let doc = format::parse(&text).map_err(|error| format!("can't open “{id}”: {error}"))?;
+    let unsaved = resumed.is_some();
+    let doc = match resumed {
+        Some(doc) => doc,
+        None => {
+            format::parse(&loaded.text).map_err(|error| format!("can't open “{id}”: {error}"))?
+        }
+    };
     Ok(Opened {
         doc,
         version: loaded.version,
@@ -203,17 +209,9 @@ async fn save_copy<B: Backend>(backend: &B, id: &str, text: &str) -> String {
     "couldn't name a copy of your text; it is kept in this browser".to_owned()
 }
 
-/// The local time as `YYYY-MM-DD HH.MM`, for a conflict copy's name.
+/// The local time as `YYYY-MM-DD HH.MM`, for a conflict copy's name (names can't hold `:`).
 fn stamp() -> String {
-    let now = js_sys::Date::new_0();
-    format!(
-        "{:04}-{:02}-{:02} {:02}.{:02}",
-        now.get_full_year(),
-        now.get_month() + 1,
-        now.get_date(),
-        now.get_hours(),
-        now.get_minutes()
-    )
+    local_time(&js_sys::Date::new_0(), '.')
 }
 
 /// An open document and everything that keeps it saved.
@@ -221,8 +219,7 @@ struct Page<B: 'static> {
     backend: StoredValue<B, LocalStorage>,
     id: StoredValue<String>,
     session: RwSignal<Session>,
-    sync: StoredValue<Sync>,
-    save: RwSignal<SaveState>,
+    sync: RwSignal<Sync>,
     lease: StoredValue<Option<String>>,
     viewing: RwSignal<Option<Viewing>>,
     notice: RwSignal<Option<String>>,
@@ -254,24 +251,12 @@ impl<B: Backend> Page<B> {
 
     fn dirty(self) -> bool {
         let revision = self.revision();
-        self.sync.with_value(|s| s.is_dirty(revision))
+        self.sync.with_untracked(|s| s.is_dirty(revision))
     }
 
     fn text(self) -> String {
         self.session
             .with_untracked(|s| format::serialize(s.editor().document()))
-    }
-
-    fn refresh(self) {
-        let state = if self.writing() {
-            let revision = self.revision();
-            self.sync.with_value(|s| s.state(revision))
-        } else {
-            SaveState::ViewOnly
-        };
-        if self.save.get_untracked() != state {
-            self.save.set(state);
-        }
     }
 
     fn cancel_autosave(self) {
@@ -283,10 +268,14 @@ impl<B: Backend> Page<B> {
 
     /// The document changed (or this page opened): save after a pause.
     fn changed(self) {
-        self.refresh();
         self.cancel_autosave();
         if self.writing() {
-            let timer = set_timeout_with_handle(move || self.save_now(), self.timings.autosave);
+            let timer = set_timeout_with_handle(
+                move || {
+                    self.save_now();
+                },
+                self.timings.autosave,
+            );
             self.autosave.set_value(timer.ok());
         }
     }
@@ -294,39 +283,27 @@ impl<B: Backend> Page<B> {
     /// Keeps unsaved text in browser storage, for when the page closes before it is saved.
     fn keep_draft(self) {
         if self.writing() && self.dirty() {
-            let base = self.sync.with_value(|s| s.version().to_owned());
-            storage::keep_draft(
-                &self.id.get_value(),
-                &Draft {
-                    base,
-                    text: self.text(),
-                },
-            );
+            self.sync.with_untracked(|s| {
+                storage::keep_draft(&self.id.get_value(), s.version(), &self.text());
+            });
         }
     }
 
-    fn save_now(self) {
+    /// Starts saving, if there is anything to save and nothing else on its way. Says whether a
+    /// save started (and so kept the draft).
+    fn save_now(self) -> bool {
         self.cancel_autosave();
         let Some(lease) = self.lease.get_value() else {
-            return;
+            return false;
         };
         let revision = self.revision();
-        let mut base = None;
-        self.sync.update_value(|s| base = s.begin(revision));
-        let Some(base) = base else {
-            return;
+        let Some(base) = self.sync.try_update(|s| s.begin(revision)).flatten() else {
+            return false;
         };
         let (id, text) = (self.id.get_value(), self.text());
         // Serializing the document costs a pass over it, so this happens once per save, not
         // once per key.
-        storage::keep_draft(
-            &id,
-            &Draft {
-                base: base.clone(),
-                text: text.clone(),
-            },
-        );
-        self.refresh();
+        storage::keep_draft(&id, &base, &text);
         let backend = self.backend.get_value();
         spawn_local(async move {
             let result = backend.save(&id, &lease, &base, &text).await;
@@ -334,33 +311,28 @@ impl<B: Backend> Page<B> {
                 self.saved(result);
             }
         });
+        true
     }
 
     fn saved(self, result: Result<String, BackendError>) {
         let id = self.id.get_value();
         match result {
             Ok(version) => {
-                self.sync.update_value(|s| s.succeeded(version.clone()));
+                self.sync.update(|s| s.succeeded(version));
                 if self.dirty() {
-                    storage::keep_draft(
-                        &id,
-                        &Draft {
-                            base: version,
-                            text: self.text(),
-                        },
-                    );
+                    // The draft now carries on from the new version.
+                    self.keep_draft();
                     self.changed();
                 } else {
                     storage::clear_draft(&id);
                 }
             }
-            Err(BackendError::Offline) => self.sync.update_value(Sync::went_offline),
+            Err(BackendError::Offline) => self.sync.update(Sync::went_offline),
             Err(BackendError::LeaseLost | BackendError::Leased) => self.lose(Viewing::TakenOver),
             Err(BackendError::Conflict) => self.lose(Viewing::Changed),
             Err(BackendError::NotFound) => self.lose(Viewing::Deleted),
-            Err(error) => self.sync.update_value(|s| s.failed(error.message())),
+            Err(error) => self.sync.update(|s| s.failed(error.message())),
         }
-        self.refresh();
     }
 
     /// This tab can't write any more. Unsaved text becomes a conflict copy, and the page shows
@@ -370,10 +342,13 @@ impl<B: Backend> Page<B> {
             return;
         }
         self.cancel_autosave();
-        let unsaved = self.dirty().then(|| self.text());
-        let base = self.sync.with_value(|s| s.version().to_owned());
-        self.sync.update_value(Sync::stop);
         let (id, backend) = (self.id.get_value(), self.backend.get_value());
+        let unsaved = self.dirty().then(|| self.text());
+        if let Some(text) = &unsaved {
+            self.sync
+                .with_untracked(|s| storage::keep_draft(&id, s.version(), text));
+        }
+        self.sync.update(Sync::stop);
         if why == Viewing::Changed
             && let Some(lease) = self.lease.get_value()
         {
@@ -381,16 +356,8 @@ impl<B: Backend> Page<B> {
         }
         self.lease.set_value(None);
         self.viewing.set(Some(why));
-        self.refresh();
         spawn_local(async move {
             if let Some(text) = unsaved {
-                storage::keep_draft(
-                    &id,
-                    &Draft {
-                        base,
-                        text: text.clone(),
-                    },
-                );
                 let notice = save_copy(&backend, &id, &text).await;
                 if self.gone() {
                     return;
@@ -419,14 +386,12 @@ impl<B: Backend> Page<B> {
             Ok(doc) => {
                 self.session.update(|s| s.replace_document(doc));
                 let revision = self.revision();
-                self.sync
-                    .update_value(|s| s.reloaded(loaded.version, revision));
+                self.sync.update(|s| s.reloaded(loaded.version, revision));
             }
             Err(error) => self
                 .notice
                 .set(Some(format!("the latest version can't be shown: {error}"))),
         }
-        self.refresh();
     }
 
     /// Renews the lease, picks up a version saved elsewhere if there is nothing to lose, and
@@ -446,10 +411,10 @@ impl<B: Backend> Page<B> {
             }
             match result {
                 Ok(claimed) => {
-                    self.sync.update_value(Sync::came_online);
+                    self.sync.update(Sync::came_online);
                     let elsewhere = self
                         .sync
-                        .with_value(|s| !s.is_busy() && s.version() != claimed.version);
+                        .with_untracked(|s| !s.is_busy() && s.version() != claimed.version);
                     if elsewhere && !self.dirty() {
                         self.reload().await;
                     } else {
@@ -460,10 +425,9 @@ impl<B: Backend> Page<B> {
                 }
                 Err(BackendError::Leased) => self.lose(Viewing::TakenOver),
                 Err(BackendError::NotFound) => self.lose(Viewing::Deleted),
-                Err(BackendError::Offline) => self.sync.update_value(Sync::lost_connection),
+                Err(BackendError::Offline) => self.sync.update(Sync::lost_connection),
                 Err(_) => {}
             }
-            self.refresh();
         });
     }
 
@@ -473,7 +437,7 @@ impl<B: Backend> Page<B> {
             return;
         }
         let (id, backend) = (self.id.get_value(), self.backend.get_value());
-        let version = self.sync.with_value(|s| s.version().to_owned());
+        let version = self.sync.with_untracked(|s| s.version().to_owned());
         spawn_local(async move {
             if let Ok(Some(loaded)) = backend.poll(&id, &version).await {
                 self.show(loaded);
@@ -486,11 +450,15 @@ impl<B: Backend> Page<B> {
         let poll = set_interval_with_handle(move || self.poll(), self.timings.poll);
         let listeners = [
             // DESIGN.md §4: save whenever the window loses focus or is hidden.
-            window_event_listener(ev::blur, move |_| self.save_now()),
+            window_event_listener(ev::blur, move |_| {
+                self.save_now();
+            }),
             window_event_listener_untyped("visibilitychange", move |_| {
                 if document().hidden() {
-                    self.keep_draft();
-                    self.save_now();
+                    // A save that starts keeps the draft itself.
+                    if !self.save_now() {
+                        self.keep_draft();
+                    }
                 } else {
                     // Back from sleep, perhaps: find out what happened meanwhile.
                     self.heartbeat();
@@ -507,7 +475,7 @@ impl<B: Backend> Page<B> {
                 }
             }),
             window_event_listener(ev::beforeunload, move |ev| {
-                let busy = self.sync.with_value(Sync::is_busy);
+                let busy = self.sync.with_untracked(Sync::is_busy);
                 if self.writing() && (self.dirty() || busy) {
                     self.keep_draft();
                     ev.prevent_default();
@@ -533,18 +501,22 @@ impl<B: Backend> Page<B> {
 }
 
 #[component]
-fn Open<B: Backend>(backend: B, id: String, opened: Opened, timings: Timings) -> impl IntoView {
+fn Open<B: Backend>(
+    backend: StoredValue<B, LocalStorage>,
+    id: String,
+    opened: Opened,
+    timings: Timings,
+) -> impl IntoView {
     let session = RwSignal::new(Session::new(opened.doc, COLUMNS, LINES_PER_PAGE));
     let mut sync = Sync::new(opened.version, (!opened.unsaved).then_some(0));
     if opened.viewing.is_some() {
         sync.stop();
     }
     let page = Page {
-        backend: StoredValue::new_local(backend),
+        backend,
         id: StoredValue::new(id.clone()),
         session,
-        sync: StoredValue::new(sync),
-        save: RwSignal::new(SaveState::Saved),
+        sync: RwSignal::new(sync),
         lease: StoredValue::new(opened.lease),
         viewing: RwSignal::new(opened.viewing),
         notice: RwSignal::new(opened.notice),
@@ -557,6 +529,14 @@ fn Open<B: Backend>(backend: B, id: String, opened: Opened, timings: Timings) ->
         // `get`, not `track`: a memo that has never been read has nothing to track.
         revision.get();
         page.changed();
+    });
+    let save = Memo::new(move |_| {
+        if page.viewing.with(Option::is_some) {
+            SaveState::ViewOnly
+        } else {
+            let revision = revision.get();
+            page.sync.with(|s| s.state(revision))
+        }
     });
 
     let banner_id = id.clone();
@@ -575,7 +555,7 @@ fn Open<B: Backend>(backend: B, id: String, opened: Opened, timings: Timings) ->
         <Writer
             session=session
             read_only=Signal::derive(move || page.viewing.with(Option::is_some))
-            save=page.save
+            save=save
             name=id
             banner=banner
         />

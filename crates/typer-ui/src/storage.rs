@@ -10,10 +10,17 @@ use serde::{Deserialize, Serialize};
 use web_sys::Storage;
 
 /// Text that hadn't been saved yet, and the version it carries on from.
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Clone, Debug, PartialEq, Eq, Deserialize)]
 pub struct Draft {
     pub base: String,
     pub text: String,
+}
+
+/// A `Draft` being written, borrowing its text rather than copying it.
+#[derive(Serialize)]
+struct DraftRef<'a> {
+    base: &'a str,
+    text: &'a str,
 }
 
 fn local() -> Option<Storage> {
@@ -37,8 +44,9 @@ pub fn draft(id: &str) -> Option<Draft> {
     serde_json::from_str(&json).ok()
 }
 
-pub fn keep_draft(id: &str, draft: &Draft) {
-    if let (Some(storage), Ok(json)) = (local(), serde_json::to_string(draft)) {
+/// Keeps `text`, which carries on from version `base`.
+pub fn keep_draft(id: &str, base: &str, text: &str) {
+    if let (Some(storage), Ok(json)) = (local(), serde_json::to_string(&DraftRef { base, text })) {
         let _ = storage.set_item(&draft_key(id), &json);
     }
 }

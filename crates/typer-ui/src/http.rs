@@ -1,8 +1,7 @@
 //! `HttpBackend`: the server's JSON API (DESIGN.md §5, "Server API"), through `fetch`.
 
 use leptos::prelude::window;
-use serde::Deserialize;
-use serde_json::json;
+use serde::{Deserialize, Serialize};
 use wasm_bindgen::{JsCast, JsValue};
 use wasm_bindgen_futures::JsFuture;
 use web_sys::{Headers, Request, RequestCache, RequestInit, Response};
@@ -28,26 +27,23 @@ impl Default for HttpBackend {
 }
 
 #[derive(Deserialize)]
-struct DocEntry {
-    id: String,
-    modified: f64,
-}
-
-#[derive(Deserialize)]
-struct DocBody {
-    content: String,
-    version: String,
-}
-
-#[derive(Deserialize)]
 struct VersionBody {
     version: String,
 }
 
-#[derive(Deserialize)]
-struct LeaseBody {
-    lease: String,
-    version: String,
+/// A create's body (with `id`) or a save's.
+#[derive(Serialize)]
+struct ContentBody<'a> {
+    #[serde(skip_serializing_if = "Option::is_none")]
+    id: Option<&'a str>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    content: Option<&'a str>,
+}
+
+#[derive(Serialize)]
+struct LeaseRequest<'a> {
+    lease: Option<&'a str>,
+    take_over: bool,
 }
 
 #[derive(Deserialize)]
@@ -71,7 +67,7 @@ impl HttpBackend {
         method: &str,
         url: &str,
         headers: &[(&str, &str)],
-        body: Option<serde_json::Value>,
+        body: Option<String>,
         keepalive: bool,
     ) -> Result<Request, BackendError> {
         let fail = |_| BackendError::Rejected("couldn't make the request".into());
@@ -89,7 +85,7 @@ impl HttpBackend {
         }
         if let Some(body) = body {
             all.set("Content-Type", "application/json").map_err(fail)?;
-            init.set_body(&JsValue::from_str(&body.to_string()));
+            init.set_body(&JsValue::from_str(&body));
         }
         init.set_headers(&all);
         Request::new_with_str_and_init(url, &init).map_err(fail)
@@ -100,7 +96,7 @@ impl HttpBackend {
         method: &str,
         url: &str,
         headers: &[(&str, &str)],
-        body: Option<serde_json::Value>,
+        body: Option<String>,
     ) -> Result<Reply, BackendError> {
         let request = self.request(method, url, headers, body, false)?;
         // `fetch` only fails when there is no answer at all.
@@ -145,6 +141,12 @@ fn parse<'a, T: Deserialize<'a>>(body: &'a str) -> Result<T, BackendError> {
     serde_json::from_str(body).map_err(|_| BackendError::Rejected("unexpected answer".into()))
 }
 
+/// A request body. The text it holds is borrowed and encoded once.
+fn json(body: &impl Serialize) -> Result<String, BackendError> {
+    serde_json::to_string(body)
+        .map_err(|_| BackendError::Rejected("couldn't make the request".into()))
+}
+
 fn quoted(version: &str) -> String {
     format!("\"{version}\"")
 }
@@ -152,32 +154,21 @@ fn quoted(version: &str) -> String {
 impl Backend for HttpBackend {
     async fn list(&self) -> Result<Vec<DocInfo>, BackendError> {
         let reply = self.send("GET", &self.base, &[], None).await?;
-        let entries: Vec<DocEntry> = parse(&reply.body)?;
-        Ok(entries
-            .into_iter()
-            .map(|e| DocInfo {
-                id: e.id,
-                modified: e.modified,
-            })
-            .collect())
+        parse(&reply.body)
     }
 
     async fn create(&self, id: &str, text: Option<&str>) -> Result<String, BackendError> {
-        let body = match text {
-            Some(text) => json!({ "id": id, "content": text }),
-            None => json!({ "id": id }),
-        };
+        let body = json(&ContentBody {
+            id: Some(id),
+            content: text,
+        })?;
         let reply = self.send("POST", &self.base, &[], Some(body)).await?;
         Ok(parse::<VersionBody>(&reply.body)?.version)
     }
 
     async fn load(&self, id: &str) -> Result<Loaded, BackendError> {
         let reply = self.send("GET", &self.doc_url(id), &[], None).await?;
-        let doc: DocBody = parse(&reply.body)?;
-        Ok(Loaded {
-            text: doc.content,
-            version: doc.version,
-        })
+        parse(&reply.body)
     }
 
     async fn poll(&self, id: &str, version: &str) -> Result<Option<Loaded>, BackendError> {
@@ -187,11 +178,7 @@ impl Backend for HttpBackend {
         if reply.status == 304 {
             return Ok(None);
         }
-        let doc: DocBody = parse(&reply.body)?;
-        Ok(Some(Loaded {
-            text: doc.content,
-            version: doc.version,
-        }))
+        parse(&reply.body).map(Some)
     }
 
     async fn claim(
@@ -201,13 +188,9 @@ impl Backend for HttpBackend {
         take_over: bool,
     ) -> Result<Claimed, BackendError> {
         let url = format!("{}/lease", self.doc_url(id));
-        let body = json!({ "lease": lease, "take_over": take_over });
+        let body = json(&LeaseRequest { lease, take_over })?;
         let reply = self.send("POST", &url, &[], Some(body)).await?;
-        let claimed: LeaseBody = parse(&reply.body)?;
-        Ok(Claimed {
-            lease: claimed.lease,
-            version: claimed.version,
-        })
+        parse(&reply.body)
     }
 
     async fn save(
@@ -219,7 +202,10 @@ impl Backend for HttpBackend {
     ) -> Result<String, BackendError> {
         let tag = quoted(version);
         let headers = [("If-Match", tag.as_str()), (LEASE_HEADER, lease)];
-        let body = json!({ "content": text });
+        let body = json(&ContentBody {
+            id: None,
+            content: Some(text),
+        })?;
         let reply = self
             .send("PUT", &self.doc_url(id), &headers, Some(body))
             .await?;

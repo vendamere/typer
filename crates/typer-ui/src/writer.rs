@@ -170,17 +170,7 @@ impl Controller {
     /// While viewing, the arrows page and nothing else happens: a key pressed by accident
     /// can't change anything. Browser shortcuts stay blocked as when writing.
     fn keydown_viewing(self, ev: &KeyboardEvent, key: &str) {
-        let action = keys::action(
-            Press {
-                key,
-                meta: ev.meta_key(),
-                ctrl: ev.ctrl_key(),
-                alt: ev.alt_key(),
-                shift: ev.shift_key(),
-            },
-            self.platform,
-        );
-        match action {
+        match self.action(ev, key) {
             Action::Flip(direction) => {
                 ev.prevent_default();
                 self.session.update(|s| s.flip(direction));
@@ -188,6 +178,17 @@ impl Controller {
             Action::Blocked => ev.prevent_default(),
             _ => {}
         }
+    }
+
+    fn action(self, ev: &KeyboardEvent, key: &str) -> Action {
+        let press = Press {
+            key,
+            meta: ev.meta_key(),
+            ctrl: ev.ctrl_key(),
+            alt: ev.alt_key(),
+            shift: ev.shift_key(),
+        };
+        keys::action(press, self.platform)
     }
 
     fn keydown(self, ev: KeyboardEvent) {
@@ -215,16 +216,7 @@ impl Controller {
             self.focus_sink();
             return;
         }
-        let action = keys::action(
-            Press {
-                key: &key,
-                meta: ev.meta_key(),
-                ctrl: ev.ctrl_key(),
-                alt: ev.alt_key(),
-                shift: ev.shift_key(),
-            },
-            self.platform,
-        );
+        let action = self.action(&ev, &key);
         if action == Action::Ignore {
             return;
         }
