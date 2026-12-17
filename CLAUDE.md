@@ -68,9 +68,9 @@ The desktop app icons in `apps/typer-desktop/icons/` are generated from `icon.sv
 ```
 crates/typer-core     Pure logic: document model, editor state machine, motions, layout/pagination,
                       native `.typer` format, Markdown import/export. NO I/O; must build for wasm32.
-crates/typer-store    DocumentStore trait + FsStore (`.typer` files, atomic write via temp+rename, content-hash versions)
+crates/typer-store    DocumentStore trait + FsStore (`.typer` files, atomic write via temp+rename, content-hash versions) + in-memory editing Leases
 crates/typer-ui       Leptos CSR app; Backend trait with HttpBackend / TauriBackend (+ in-memory for M2)
-crates/typer-server   Axum: serves UI bundle + JSON API (/api/docs, PUT needs If-Match, 409 on conflict)
+crates/typer-server   Axum: serves UI bundle + JSON API (/api/docs, PUT needs If-Match + Typer-Lease, 409 on conflict)
 apps/typer-desktop    Tauri 2; commands call typer-store directly
 ```
 

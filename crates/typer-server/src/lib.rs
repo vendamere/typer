@@ -1,45 +1,60 @@
 //! The typer server: the JSON document API (DESIGN.md §5, "Server API") and the UI bundle.
 //!
-//! | Method | Path              | Purpose                                                      |
-//! |--------|-------------------|--------------------------------------------------------------|
-//! | `GET`  | `/api/docs`       | List documents                                               |
-//! | `POST` | `/api/docs`       | Create an empty document, `{"id": name}`                     |
-//! | `GET`  | `/api/docs/{id}`  | The document's native text and version; `If-None-Match` → 304 |
-//! | `PUT`  | `/api/docs/{id}`  | Save `{"content": text}`; needs `If-Match`, 409 on conflict  |
+//! | Method   | Path                   | Purpose                                                    |
+//! |----------|------------------------|------------------------------------------------------------|
+//! | `GET`    | `/api/docs`            | List documents                                             |
+//! | `POST`   | `/api/docs`            | Create a document, `{"id", "content"?}`                    |
+//! | `GET`    | `/api/docs/{id}`       | Native text and version; `If-None-Match` → 304             |
+//! | `PUT`    | `/api/docs/{id}`       | Save `{"content"}`; needs `If-Match` and `Typer-Lease`     |
+//! | `POST`   | `/api/docs/{id}/lease` | Claim or renew the lease to write, `{"lease"?, "take_over"?}` |
+//! | `DELETE` | `/api/docs/{id}/lease` | Give the lease up (`Typer-Lease`)                          |
 //!
-//! Versions are sent as strong `ETag`s. Fetching never locks anything: any number of tabs can
-//! read a document (and poll it with `If-None-Match`) while one writes. Errors are JSON,
-//! `{"error": code, "message": text}`, plus `"version"` on a conflict.
+//! Versions are sent as strong `ETag`s. Reading never needs a lease: any number of tabs can
+//! view a document (and poll it with `If-None-Match`) while one holds the lease and writes.
+//! Errors are JSON, `{"error": code, "message": text}`, plus `"version"` on a conflict.
 
-use std::{convert::Infallible, path::Path, sync::Arc, time::UNIX_EPOCH};
+use std::{
+    convert::Infallible,
+    path::Path,
+    sync::Arc,
+    time::{Instant, UNIX_EPOCH},
+};
 
 use axum::{
     Json, Router,
     extract::{DefaultBodyLimit, FromRequestParts, Path as UrlPath, State},
-    http::{HeaderMap, HeaderValue, StatusCode, header, request::Parts},
+    http::{HeaderMap, HeaderName, HeaderValue, StatusCode, header, request::Parts},
     response::{IntoResponse, Response},
-    routing::get,
+    routing::{get, post},
 };
 use serde::{Deserialize, Serialize};
 use serde_json::json;
 use tower_http::services::{ServeDir, ServeFile};
 use typer_core::{Document, format};
-use typer_store::{DocId, DocumentStore, StoreError, UserId, Version};
+use typer_store::{DocId, DocumentStore, LeaseToken, Leases, StoreError, UserId, Version};
 
 /// The largest request body accepted. Axum's default of 2 MB is only some 350,000 words.
 pub const MAX_BODY: usize = 64 * 1024 * 1024;
 
-type Store = Arc<dyn DocumentStore>;
+/// The header that carries a lease token.
+pub const LEASE_HEADER: HeaderName = HeaderName::from_static("typer-lease");
+
+#[derive(Clone)]
+struct AppState {
+    store: Arc<dyn DocumentStore>,
+    leases: Arc<Leases>,
+}
 
 /// The app: the API under `/api`, and the UI bundle in `ui_dir` (as built by `trunk build`).
 /// The UI's own routes, `/d/{id}` (writing) and `/v/{id}` (viewing), serve its `index.html`.
-pub fn app(store: Store, ui_dir: &Path) -> Router {
+pub fn app(store: Arc<dyn DocumentStore>, leases: Arc<Leases>, ui_dir: &Path) -> Router {
     let api = Router::new()
         .route("/docs", get(list).post(create))
         .route("/docs/{id}", get(load).put(save))
+        .route("/docs/{id}/lease", post(claim_lease).delete(release_lease))
         .fallback(|| async { ApiError::NotFound("no such endpoint") })
         .layer(DefaultBodyLimit::max(MAX_BODY))
-        .with_state(store);
+        .with_state(AppState { store, leases });
     let index = ui_dir.join("index.html");
     Router::new()
         .nest("/api", api)
@@ -69,6 +84,9 @@ struct DocEntry {
 #[derive(Deserialize)]
 struct CreateRequest {
     id: String,
+    /// Native-format text; an empty document if absent. A conflict copy is created with the
+    /// text that couldn't be saved.
+    content: Option<String>,
 }
 
 #[derive(Deserialize)]
@@ -76,8 +94,17 @@ struct SaveRequest {
     content: String,
 }
 
-async fn list(State(store): State<Store>, User(user): User) -> Result<Response, ApiError> {
-    let docs = blocking(move || store.list(&user)).await?;
+#[derive(Default, Deserialize)]
+#[serde(default)]
+struct LeaseRequest {
+    /// The token the caller already has, to renew the lease or claim it back.
+    lease: Option<String>,
+    /// Take the lease even from a live holder.
+    take_over: bool,
+}
+
+async fn list(State(state): State<AppState>, User(user): User) -> Result<Response, ApiError> {
+    let docs = blocking(move || state.store.list(&user)).await?;
     let entries: Vec<DocEntry> = docs
         .into_iter()
         .map(|doc| DocEntry {
@@ -92,21 +119,25 @@ async fn list(State(store): State<Store>, User(user): User) -> Result<Response, 
 }
 
 async fn create(
-    State(store): State<Store>,
+    State(state): State<AppState>,
     User(user): User,
     Json(request): Json<CreateRequest>,
 ) -> Result<Response, ApiError> {
     let id = doc_id(request.id)?;
+    let doc = match request.content {
+        Some(content) => parse(&content)?,
+        None => Document::default(),
+    };
     let version = {
         let id = id.clone();
-        blocking(move || store.create(&user, &id, &Document::default())).await?
+        blocking(move || state.store.create(&user, &id, &doc)).await?
     };
     let body = json!({ "id": id.as_str(), "version": version.as_str() });
     Ok((StatusCode::CREATED, etag(&version), Json(body)).into_response())
 }
 
 async fn load(
-    State(store): State<Store>,
+    State(state): State<AppState>,
     User(user): User,
     UrlPath(id): UrlPath<String>,
     headers: HeaderMap,
@@ -114,7 +145,7 @@ async fn load(
     let id = doc_id(id)?;
     let loaded = {
         let id = id.clone();
-        blocking(move || store.load(&user, &id)).await?
+        blocking(move || state.store.load(&user, &id)).await?
     };
     if none_match(&headers, &loaded.version) {
         return Ok((StatusCode::NOT_MODIFIED, etag(&loaded.version)).into_response());
@@ -127,8 +158,10 @@ async fn load(
     Ok((etag(&loaded.version), Json(body)).into_response())
 }
 
+/// Saves. The lease says this caller may write; the version, compared by the store under its
+/// lock, says nothing was written since this caller's last save. A save renews the lease.
 async fn save(
-    State(store): State<Store>,
+    State(state): State<AppState>,
     User(user): User,
     UrlPath(id): UrlPath<String>,
     headers: HeaderMap,
@@ -136,15 +169,70 @@ async fn save(
 ) -> Result<Response, ApiError> {
     let id = doc_id(id)?;
     let expected = if_match(&headers)?;
-    let doc = format::parse(&request.content)
-        .map_err(|error| ApiError::InvalidDocument(error.to_string()))?;
-    let version = blocking(move || store.save(&user, &id, &doc, &expected)).await?;
+    let lease = lease_header(&headers)?;
+    let doc = parse(&request.content)?;
+    state
+        .leases
+        .claim(&user, &id, Some(lease), false, Instant::now())
+        .map_err(|_| ApiError::LeaseLost)?;
+    let version = blocking(move || state.store.save(&user, &id, &doc, &expected)).await?;
     let body = json!({ "version": version.as_str() });
     Ok((etag(&version), Json(body)).into_response())
 }
 
+/// Claims or renews the lease, returning it with the document's current version, so a holder
+/// coming back online can tell whether anything was saved while it was away.
+async fn claim_lease(
+    State(state): State<AppState>,
+    User(user): User,
+    UrlPath(id): UrlPath<String>,
+    request: Option<Json<LeaseRequest>>,
+) -> Result<Response, ApiError> {
+    let id = doc_id(id)?;
+    let request = request.map(|Json(r)| r).unwrap_or_default();
+    let token = request
+        .lease
+        .map(|t| LeaseToken::parse(&t).ok_or(ApiError::BadLease))
+        .transpose()?;
+    let loaded = {
+        let (store, user, id) = (Arc::clone(&state.store), user.clone(), id.clone());
+        blocking(move || store.load(&user, &id)).await?
+    };
+    let lease = state
+        .leases
+        .claim(&user, &id, token, request.take_over, Instant::now())
+        .map_err(|_| ApiError::Leased)?;
+    let body = json!({ "lease": lease.as_str(), "version": loaded.version.as_str() });
+    Ok((etag(&loaded.version), Json(body)).into_response())
+}
+
+async fn release_lease(
+    State(state): State<AppState>,
+    User(user): User,
+    UrlPath(id): UrlPath<String>,
+    headers: HeaderMap,
+) -> Result<Response, ApiError> {
+    let id = doc_id(id)?;
+    let lease = lease_header(&headers)?;
+    state.leases.release(&user, &id, &lease);
+    Ok(StatusCode::NO_CONTENT.into_response())
+}
+
 fn doc_id(id: String) -> Result<DocId, ApiError> {
     DocId::new(id).map_err(|error| ApiError::InvalidId(error.to_string()))
+}
+
+fn parse(content: &str) -> Result<Document, ApiError> {
+    format::parse(content).map_err(|error| ApiError::InvalidDocument(error.to_string()))
+}
+
+fn lease_header(headers: &HeaderMap) -> Result<LeaseToken, ApiError> {
+    let value = headers.get(LEASE_HEADER).ok_or(ApiError::LeaseRequired)?;
+    value
+        .to_str()
+        .ok()
+        .and_then(|v| LeaseToken::parse(v.trim()))
+        .ok_or(ApiError::BadLease)
 }
 
 /// Runs a store call on a blocking thread.
@@ -204,6 +292,12 @@ enum ApiError {
     BadVersion,
     InvalidDocument(String),
     NotText,
+    /// Someone else is writing the document.
+    Leased,
+    /// The save's lease was taken over by someone else.
+    LeaseLost,
+    LeaseRequired,
+    BadLease,
     Internal(String),
 }
 
@@ -255,6 +349,26 @@ impl IntoResponse for ApiError {
                 StatusCode::UNPROCESSABLE_ENTITY,
                 "not_text",
                 "the file isn't UTF-8 text".into(),
+            ),
+            ApiError::Leased => (
+                StatusCode::CONFLICT,
+                "leased",
+                "the document is being written elsewhere".into(),
+            ),
+            ApiError::LeaseLost => (
+                StatusCode::CONFLICT,
+                "lease_lost",
+                "the document is now being written elsewhere".into(),
+            ),
+            ApiError::LeaseRequired => (
+                StatusCode::PRECONDITION_REQUIRED,
+                "lease_required",
+                "a save needs the Typer-Lease header".into(),
+            ),
+            ApiError::BadLease => (
+                StatusCode::BAD_REQUEST,
+                "bad_lease",
+                "not a lease token".into(),
             ),
             ApiError::Internal(message) => {
                 eprintln!("typer: internal error: {message}");

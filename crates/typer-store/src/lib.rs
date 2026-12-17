@@ -11,8 +11,10 @@ use sha2::{Digest, Sha256};
 use typer_core::Document;
 
 mod fs;
+mod lease;
 
 pub use fs::FsStore;
+pub use lease::{LEASE_TTL, LeaseToken, Leased, Leases};
 
 /// The longest name allowed, in bytes. Leaves room for the extension and a temporary file's
 /// prefix and suffix within the usual 255-byte limit on a file name.

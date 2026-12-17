@@ -227,8 +227,9 @@ The status line sits at the bottom of the screen and cannot be selected. It has 
   - `STRIKE 3_` while a strike command is pending, replaced by `ENTER to strike · ESC to cancel`
     while a large strike is waiting for confirmation.
 - **Document info (right), fades while you type** and returns after a pause: save state
-  (`saved`, `saving…`, `changed elsewhere — reload`), page number and word count (struck words
-  and verbatim blocks are not counted). A save conflict stays visible until it is resolved.
+  (`saved`, `saving…`, `offline — not saved`, `saved as a conflict copy`), page number and word
+  count (struck words and verbatim blocks are not counted). A refused save stays visible until
+  it is dealt with (§4, "Conflict copies").
   Until there is a backend that saves (M3), the save state reads `not saved`. While paging, the
   page reads `p.2/5`.
 
@@ -351,21 +352,55 @@ losses.
 - Autosave only: about 2 seconds after typing stops, and whenever the window loses focus or is
   hidden.
 - Each save writes the whole file atomically (write to a temporary file, then rename).
+- Only a change is saved. Opening a document and leaving it, or switching away from it, never
+  rewrites the file (a hand-edited file would otherwise be rewritten in canonical form).
 - **External-edit detection.** typer records a version (a content hash) when it loads a file. If
-  the file has changed since then — for example because it was edited in another app, or is open
-  in another typer window — the save is refused, autosave stops, and typer shows
-  "changed elsewhere — reload".
+  the file has changed since then (edited in another app, or saved by another typer tab after
+  it took over, below), the save is refused. Text that couldn't be saved is never thrown away:
+  see "Conflict copies".
 - The version is the SHA-256 of the file's bytes. A save names the version it is based on; the
   store compares it with the file on disk and renames the new file into place under one lock,
   so two saves through typer can never both succeed from the same version. Another editor
   writing the file in the instant between that comparison and the rename can still be
   overwritten, since no lock covers programs that don't know about typer.
-- Opening a document locks nothing. Only saving can conflict, so a tab that only views a
-  document never gets in the way of the one writing it.
 - A save is rejected if it doesn't parse, so the store never writes a broken file. A file that
   doesn't parse (hand-edited, or not a typer file at all) is still listed and can be fetched;
   whoever opens it reports the error. A save through a symlink writes next to its target and
   keeps the link and the file's permissions.
+
+### Writing and viewing
+
+One place writes a document at a time; any number view it. Typing is permanent, so a key
+pressed by accident in a second tab, while paging through to look something up, must not
+change the document, and must not lock out the tab that is really writing.
+
+- **Viewing** (`/v/{id}`) is read-only: no input, no saving, nothing a key press can change.
+  It needs no permission and gets in nobody's way. It picks up new saves by polling.
+- **Writing** (`/d/{id}`) needs the document's *lease*. Opening a document claims it; every
+  save and a periodic renewal keep it. While another tab, window or device holds it, the
+  document opens view-only, with "being written elsewhere — view only · take over".
+- **Taking over** moves the lease. The tab that had it finds out at its next save or renewal
+  and drops to view mode, keeping any unsaved text as a conflict copy.
+- **A lease lapses, but isn't released.** After 60 seconds without a save or renewal (a closed
+  laptop, a lost connection) anyone may claim it without taking over. Until someone does, its
+  holder carries on with the same token, so a laptop that slept while nobody touched the
+  document saves what it wrote offline as if nothing happened. A tab gives its lease up when it
+  closes. Leases are kept in the server's memory; after a restart the next save claims the lease
+  again.
+- The lease says who may write; the version says whether anything was written in between. A
+  holder coming back online renews its lease, which returns the current version, and then
+  saves against the version it last saved: if someone else wrote meanwhile, the save is refused
+  as a conflict. Neither check alone is enough: the lease can't see another editor, and the
+  version alone would let a stray key press in a second tab lock out the first.
+- While offline, writing carries on and the status line reads `offline — not saved`; the tab
+  keeps unsaved text in browser storage so a closed tab or a flat battery doesn't lose it.
+
+### Conflict copies
+
+When a save is refused (the file changed elsewhere, or the lease was taken over), the unsaved
+text is saved as a new document, `<name> (conflict <YYYY-MM-DD HH.MM>)` (` 2`, ` 3`, … if that
+name is taken), and the current version opens view-only. Both are in the document list, to be
+merged in another editor. Nothing typed in typer is ever discarded.
 
 ### Where documents live
 
@@ -464,14 +499,17 @@ fight.
 | Method | Path | Purpose |
 |--------|------|---------|
 | `GET` | `/api/docs` | List documents: `[{"id", "modified"}]`, `modified` in Unix milliseconds |
-| `POST` | `/api/docs` | Create an empty document: `{"id"}`; `201`, or `409` if it exists |
+| `POST` | `/api/docs` | Create a document: `{"id", "content"?}` (empty without content); `201`, `409` if it exists, `422` if the content doesn't parse |
 | `GET` | `/api/docs/{id}` | Fetch `{"id", "content", "version"}` (content in native format); `304` for a matching `If-None-Match` |
-| `PUT` | `/api/docs/{id}` | Save `{"content"}`; requires `If-Match: <version>` (`428` without), returns `409` on conflict and `422` if it doesn't parse |
+| `PUT` | `/api/docs/{id}` | Save `{"content"}`; requires `If-Match: <version>` and `Typer-Lease: <token>` (`428` without either). `409` with `lease_lost` if another holder has the lease, `conflict` if the version is stale; `422` if it doesn't parse |
+| `POST` | `/api/docs/{id}/lease` | Claim or renew the lease: `{"lease"?, "take_over"?}` → `{"lease", "version"}`; `409 leased` if another live holder has it |
+| `DELETE` | `/api/docs/{id}/lease` | Give the lease up (`Typer-Lease`); `204` |
 | `POST` | `/api/docs/import` | Create a document from uploaded Markdown (not built yet) |
 | `GET` | `/api/docs/{id}/export.md` | Download the document as Markdown (not built yet) |
 
 Versions travel as strong `ETag`s. Errors are `{"error": code, "message"}`, and a conflict adds
-the current `"version"`. A viewing tab can poll with `If-None-Match` and gets an empty `304`
+the current `"version"`. A save renews its lease, and a save with a token on a free or lapsed
+lease claims it, so a server restart costs nothing. A viewing tab can poll with `If-None-Match` and gets an empty `304`
 until the document changes. Bodies up to 64 MB are accepted. Besides the API, the server
 serves the UI bundle, with `index.html` for the UI's routes `/d/{id}` (writing) and `/v/{id}`
 (viewing, read-only). Until there are accounts it should only listen on loopback; it warns when

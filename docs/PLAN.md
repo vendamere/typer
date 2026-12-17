@@ -53,14 +53,17 @@ for the DOM ↔ offset mapping (`just test-ui`, part of `just ci`).
 
 - `DocumentStore` trait, `UserId`/`DocId`, `FsStore` with atomic writes and content hashing.
 - Axum server: JSON API, static serving of the UI bundle, auth extractor returning the default
-  user.
+  user. Editing leases, so one place writes a document while others view it (DESIGN.md §4).
 - Markdown import and export endpoints. (Deferred: the first M3 change covers the store and the
-  `.typer` API, including `If-None-Match` polling for read-only viewing tabs; the UI follows.)
-- `HttpBackend` in the UI: autosave (debounce + blur/hide), conflict handling with the
-  "changed elsewhere — reload" banner, and the document list.
+  `.typer` API with leases; the UI follows.)
+- `HttpBackend` in the UI: autosave (debounce + blur/hide, only when changed), leases (claim,
+  renew, take over, release on close), the read-only view (`/v/{id}`, polling), conflict copies,
+  offline writing with unsaved text kept in browser storage, and the document list.
 
-**Verify:** API tests using Axum's `oneshot`; run the server, write in the browser, open the
-file in another editor and change it, then confirm the conflict banner appears and reload works.
+**Verify:** API tests using Axum's `oneshot`; run the server, write in the browser, then:
+open the document in a second tab and confirm it is view-only and that typing there changes
+nothing; take over and confirm the first tab drops to view mode with its unsaved text kept as a
+conflict copy; change the file in another editor and confirm the next save makes a conflict copy.
 
 ## M4 — typer-desktop (macOS)
 

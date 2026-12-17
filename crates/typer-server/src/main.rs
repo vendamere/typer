@@ -1,6 +1,6 @@
 use std::{env, net::SocketAddr, path::PathBuf, sync::Arc};
 
-use typer_store::FsStore;
+use typer_store::{FsStore, Leases};
 
 /// Address to listen on. Override with `TYPER_ADDR`.
 const DEFAULT_ADDR: &str = "127.0.0.1:3000";
@@ -18,7 +18,11 @@ async fn main() -> std::io::Result<()> {
         .unwrap_or_else(|| PathBuf::from(concat!(env!("CARGO_MANIFEST_DIR"), "/../typer-ui/dist")));
 
     let data_dir = data_dir();
-    let app = typer_server::app(Arc::new(FsStore::new(&data_dir)), &ui_dir);
+    let app = typer_server::app(
+        Arc::new(FsStore::new(&data_dir)),
+        Arc::new(Leases::default()),
+        &ui_dir,
+    );
 
     let listener = tokio::net::TcpListener::bind(addr).await?;
     println!("typer serving {} on http://{addr}", ui_dir.display());
