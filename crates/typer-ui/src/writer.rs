@@ -163,16 +163,26 @@ impl Controller {
     }
 
     fn keydown(self, ev: KeyboardEvent) {
+        // The button can't be down for a drag any more: a context menu can swallow its release.
+        self.mouse_down.set_value(false);
+        let key = ev.key();
         if ev.is_composing() || ev.key_code() == KEY_CODE_COMPOSING {
-            // The key belongs to the input method, including an Enter or Esc that ends it. A
-            // new one, such as a dead key, is other input.
-            if !ev.repeat() {
+            // The key belongs to the input method, including an Enter or Esc that ends it, and
+            // the accent menu's own keys (an engine may send the held letter's repeats this way
+            // too). Only a dead key is surely other input.
+            if ev.repeat() {
+                if self
+                    .session
+                    .with_untracked(|s| s.editor().just_typed().is_some())
+                {
+                    self.session.update(|s| s.key_repeated(&key));
+                }
+            } else if key == "Dead" {
                 self.other_input();
             }
             self.focus_sink();
             return;
         }
-        let key = ev.key();
         let action = keys::action(
             Press {
                 key: &key,
@@ -384,6 +394,9 @@ impl Controller {
                 self.menu_closed();
             }),
             window_event_listener(ev::mouseup, move |_| self.mouse_down.set_value(false)),
+            // On macOS the context menu opens on the press, and the release never reaches the
+            // page.
+            window_event_listener(ev::contextmenu, move |_| self.mouse_down.set_value(false)),
             window_event_listener(ev::blur, move |_| {
                 self.mouse_down.set_value(false);
                 self.menu_closed();
@@ -393,7 +406,10 @@ impl Controller {
             window_event_listener(ev::cut, |ev| ev.prevent_default()),
             window_event_listener(ev::drop, |ev| ev.prevent_default()),
             window_event_listener(ev::dragover, |ev| ev.prevent_default()),
-            window_event_listener(ev::dragstart, |ev| ev.prevent_default()),
+            window_event_listener(ev::dragstart, move |ev| {
+                ev.prevent_default();
+                self.mouse_down.set_value(false);
+            }),
         ];
         on_cleanup(move || {
             for listener in listeners {

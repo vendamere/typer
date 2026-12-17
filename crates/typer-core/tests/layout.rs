@@ -63,6 +63,22 @@ fn the_cursor_follows_trailing_spaces_past_the_margin() {
     );
 }
 
+#[test]
+fn only_the_end_of_the_document_gets_a_line_for_the_cursor() {
+    let mut ed = Editor::new(Document::default(), StrikeConfig::default());
+    ed.handle(InputEvent::Text("abcd ".into()));
+    assert_eq!(
+        layout(ed.document(), 4, 30).lines,
+        [text(0, 0, 5), text(0, 5, 5)]
+    );
+    ed.handle(InputEvent::Enter);
+    ed.handle(InputEvent::Text("x".into()));
+    assert_eq!(
+        layout(ed.document(), 4, 30).lines,
+        [text(0, 0, 5), Line::Blank, text(1, 0, 1)]
+    );
+}
+
 /// Backspace can take out whitespace without striking, so each removal has to show: otherwise
 /// the next press, made because nothing seemed to happen, strikes for good.
 #[test]

@@ -517,6 +517,34 @@ async fn only_the_mouse_can_select() {
     mouse(&sheet, "mouseup");
     assert!(!selectstart(&sheet), "button released");
     assert!(selectstart(&screen.sink()), "the input's own selection");
+    // A context menu opens on the press, and the page never sees the release.
+    mouse(&sheet, "mousedown");
+    mouse(&sheet, "contextmenu");
+    assert!(!selectstart(&sheet), "after a context menu");
+    mouse(&sheet, "mousedown");
+    screen.key("Shift").await;
+    assert!(!selectstart(&sheet), "after a key");
+}
+
+/// An engine may send the held letter's repeats, and the menu's keys, as input-method keys.
+#[wasm_bindgen_test]
+async fn the_accent_menu_works_when_its_keys_belong_to_the_input_method() {
+    let screen = Screen::open("").await;
+    screen.type_text("cafe").await;
+    screen
+        .press("e", |init| {
+            init.set_repeat(true);
+            init.set_key_code(229);
+        })
+        .await;
+    screen.press("2", |init| init.set_key_code(229)).await;
+    screen
+        .press("ArrowDown", |init| init.set_key_code(229))
+        .await;
+    assert_eq!(screen.sink().value(), "e");
+    screen.sink().set_selection_range(0, 1).unwrap();
+    screen.input("insertReplacementText", "é").await;
+    assert_eq!(screen.text_of(".row"), "café");
 }
 
 /// The handlers read nothing but the event name, so a plain event stands in for a mouse event.
