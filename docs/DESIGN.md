@@ -355,6 +355,25 @@ losses.
   the file has changed since then — for example because it was edited in another app, or is open
   in another typer window — the save is refused, autosave stops, and typer shows
   "changed elsewhere — reload".
+- The version is the SHA-256 of the file's bytes. A save names the version it is based on; the
+  store compares it with the file on disk and renames the new file into place under one lock,
+  so two saves through typer can never both succeed from the same version. Another editor
+  writing the file in the instant between that comparison and the rename can still be
+  overwritten, since no lock covers programs that don't know about typer.
+- Opening a document locks nothing. Only saving can conflict, so a tab that only views a
+  document never gets in the way of the one writing it.
+- A save is rejected if it doesn't parse, so the store never writes a broken file. A file that
+  doesn't parse (hand-edited, or not a typer file at all) is still listed and can be fetched;
+  whoever opens it reports the error. A save through a symlink writes next to its target and
+  keeps the link and the file's permissions.
+
+### Where documents live
+
+A document's id is its file name without `.typer`, so files stay recognisable in other
+editors: `<data>/<user>/<id>.typer`. An id can't be empty, start with a dot, start or end with
+whitespace, or contain `/`, `\`, `:` or a control character, and is at most 200 bytes.
+Temporary files are hidden (`.<name>.<pid>-<n>.tmp`) and never listed. The server's data
+directory is `TYPER_DATA_DIR`, defaulting to `$XDG_DATA_HOME/typer` (`~/.local/share/typer`).
 
 ## 5. Architecture
 
@@ -444,12 +463,19 @@ fight.
 
 | Method | Path | Purpose |
 |--------|------|---------|
-| `GET` | `/api/docs` | List documents |
-| `POST` | `/api/docs` | Create a document |
-| `GET` | `/api/docs/{id}` | Fetch the document (native format) plus its version |
-| `PUT` | `/api/docs/{id}` | Save; requires `If-Match: <version>`, returns `409` on conflict |
-| `POST` | `/api/docs/import` | Create a document from uploaded Markdown |
-| `GET` | `/api/docs/{id}/export.md` | Download the document as Markdown |
+| `GET` | `/api/docs` | List documents: `[{"id", "modified"}]`, `modified` in Unix milliseconds |
+| `POST` | `/api/docs` | Create an empty document: `{"id"}`; `201`, or `409` if it exists |
+| `GET` | `/api/docs/{id}` | Fetch `{"id", "content", "version"}` (content in native format); `304` for a matching `If-None-Match` |
+| `PUT` | `/api/docs/{id}` | Save `{"content"}`; requires `If-Match: <version>` (`428` without), returns `409` on conflict and `422` if it doesn't parse |
+| `POST` | `/api/docs/import` | Create a document from uploaded Markdown (not built yet) |
+| `GET` | `/api/docs/{id}/export.md` | Download the document as Markdown (not built yet) |
+
+Versions travel as strong `ETag`s. Errors are `{"error": code, "message"}`, and a conflict adds
+the current `"version"`. A viewing tab can poll with `If-None-Match` and gets an empty `304`
+until the document changes. Bodies up to 64 MB are accepted. Besides the API, the server
+serves the UI bundle, with `index.html` for the UI's routes `/d/{id}` (writing) and `/v/{id}`
+(viewing, read-only). Until there are accounts it should only listen on loopback; it warns when
+it doesn't.
 
 ### Multi-user seams
 

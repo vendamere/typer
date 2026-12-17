@@ -16,6 +16,7 @@ publish = false
 
 [workspace.dependencies]
 typer-core = { path = "crates/typer-core" }
+typer-store = { path = "crates/typer-store" }
 
 # Must match the wasm-bindgen-cli version in flake.nix exactly.
 wasm-bindgen = "=0.2.130"
@@ -29,6 +30,12 @@ wasm-bindgen-test = "0.3"
 axum = "0.8"
 tokio = { version = "1", features = ["rt-multi-thread", "macros", "net"] }
 tower-http = { version = "0.6", features = ["fs"] }
+tower = { version = "0.5", features = ["util"] }
+http-body-util = "0.1"
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+sha2 = "0.11"
+tempfile = "3"
 
 tauri = { version = "2", features = [] }
 tauri-build = { version = "2", features = [] }

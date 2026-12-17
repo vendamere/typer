@@ -54,7 +54,8 @@ for the DOM ↔ offset mapping (`just test-ui`, part of `just ci`).
 - `DocumentStore` trait, `UserId`/`DocId`, `FsStore` with atomic writes and content hashing.
 - Axum server: JSON API, static serving of the UI bundle, auth extractor returning the default
   user.
-- Markdown import and export endpoints.
+- Markdown import and export endpoints. (Deferred: the first M3 change covers the store and the
+  `.typer` API, including `If-None-Match` polling for read-only viewing tabs; the UI follows.)
 - `HttpBackend` in the UI: autosave (debounce + blur/hide), conflict handling with the
   "changed elsewhere — reload" banner, and the document list.
 

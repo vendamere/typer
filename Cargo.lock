@@ -4422,13 +4422,25 @@ name = "typer-server"
 version = "0.1.0"
 dependencies = [
  "axum",
+ "http-body-util",
+ "serde",
+ "serde_json",
+ "tempfile",
  "tokio",
+ "tower",
  "tower-http",
+ "typer-core",
+ "typer-store",
 ]
 
 [[package]]
 name = "typer-store"
 version = "0.1.0"
+dependencies = [
+ "sha2 0.11.3",
+ "tempfile",
+ "typer-core",
+]
 
 [[package]]
 name = "typer-ui"
