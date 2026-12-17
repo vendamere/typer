@@ -9,7 +9,9 @@ correction is a permanent strike-through (with two narrow exceptions, below). It
 that ships as a self-hosted web app (Axum) and a macOS desktop app (Tauri 2).
 
 M0 (workspace and tooling) and M1 (typer-core) are done. M2 (typer-ui) is implemented and is
-waiting on the rest of its manual checklist (`docs/M2-CHECKLIST.md`). typer-store, typer-server and the desktop app are still skeletons.
+waiting on the rest of its manual checklist (`docs/M2-CHECKLIST.md`). M3 is in progress: typer-store
+and typer-server's API for `.typer` documents are done; the UI's `HttpBackend` and the Markdown
+endpoints are not. The desktop app is still a skeleton.
 Two documents define the project. Read them before making changes:
 
 - `docs/DESIGN.md`: behaviour, storage format and architecture. This is the source of truth.
@@ -33,7 +35,8 @@ without Nix. Add new project commands there.
   flake provides Chrome and chromedriver as a matching pair; `just test` doesn't run these.
 - `just serve`: runs `trunk build`, then `cargo run -p typer-server`, on http://127.0.0.1:3000.
   The server serves `crates/typer-ui/dist`; `TYPER_ADDR` and `TYPER_UI_DIR` override the address
-  and the bundle directory.
+  and the bundle directory, and `TYPER_DATA_DIR` where documents are stored (default
+  `$XDG_DATA_HOME/typer`, i.e. `~/.local/share/typer`).
 - `just desktop`: `cargo tauri dev` in `apps/typer-desktop`. Tauri starts `trunk serve` itself
   and loads the UI from port 1420.
 - `just check`: `cargo clippy --all-targets --all-features`
@@ -65,9 +68,9 @@ The desktop app icons in `apps/typer-desktop/icons/` are generated from `icon.sv
 ```
 crates/typer-core     Pure logic: document model, editor state machine, motions, layout/pagination,
                       native `.typer` format, Markdown import/export. NO I/O; must build for wasm32.
-crates/typer-store    DocumentStore trait + FsStore (`.typer` files, atomic write via temp+rename, content-hash versions)
+crates/typer-store    DocumentStore trait + FsStore (`.typer` files, atomic write via temp+rename, content-hash versions) + in-memory editing Leases
 crates/typer-ui       Leptos CSR app; Backend trait with HttpBackend / TauriBackend (+ in-memory for M2)
-crates/typer-server   Axum: serves UI bundle + JSON API (/api/docs, PUT needs If-Match, 409 on conflict)
+crates/typer-server   Axum: serves UI bundle + JSON API (/api/docs, PUT needs If-Match + Typer-Lease, 409 on conflict)
 apps/typer-desktop    Tauri 2; commands call typer-store directly
 ```
 
