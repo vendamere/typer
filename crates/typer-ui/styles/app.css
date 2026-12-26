@@ -53,7 +53,7 @@ body {
   font-size: min(
     20px,
     calc(100vw / ((var(--columns) + 4) * 0.6)),
-    calc(100vh / ((var(--lines) + 3) * 1.5))
+    calc(100vh / ((var(--lines) + 4) * 1.5))
   );
   line-height: var(--line-height);
   font-variant-ligatures: none;
@@ -195,6 +195,83 @@ body {
   pointer-events: none;
 }
 
-.load-error {
-  padding: 2em;
+/* View-only and conflict notices: one row between the sheet and the status line. */
+.banner {
+  flex: none;
+  display: flex;
+  justify-content: space-between;
+  gap: 2ch;
+  width: calc((var(--columns) + 1) * 1ch);
+  margin-top: var(--line-height);
+  min-height: var(--line-height);
+  color: var(--text-dim);
+  -webkit-user-select: none;
+  user-select: none;
+}
+
+.banner + .status {
+  margin-top: 0;
+}
+
+a {
+  color: var(--text);
+}
+
+.banner a {
+  cursor: pointer;
+}
+
+.message,
+.documents {
+  position: fixed;
+  inset: 0;
+  overflow: auto;
+  box-sizing: border-box;
+  padding: 2em max(16px, calc(50vw - 40ch));
+  font-size: 18px;
+  line-height: 1.5;
+  text-shadow: var(--glow);
+}
+
+.documents h1 {
+  margin: 0 0 1em;
+  font-size: inherit;
+  font-weight: 700;
+}
+
+.documents input {
+  width: 40ch;
+  max-width: 100%;
+  border: 0;
+  border-bottom: 1px solid var(--text-dim);
+  background: transparent;
+  color: var(--text);
+  font: inherit;
+  outline: none;
+}
+
+.documents ul {
+  margin: 1.5em 0 0;
+  padding: 0;
+  list-style: none;
+}
+
+.documents li {
+  display: flex;
+  gap: 2ch;
+}
+
+.documents li .name {
+  flex: 1;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.dim {
+  color: var(--text-dim);
+}
+
+.error {
+  color: var(--preview-text);
 }

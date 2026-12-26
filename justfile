@@ -35,7 +35,7 @@ test *args:
 # Run the typer-ui DOM tests in headless Chrome (`just test-ui selection` filters by name)
 test-ui *args:
     CARGO_TARGET_WASM32_UNKNOWN_UNKNOWN_RUNNER=wasm-bindgen-test-runner \
-        cargo test -p typer-ui --target wasm32-unknown-unknown --test dom -- {{ args }}
+        cargo test -p typer-ui --target wasm32-unknown-unknown --test dom --test document -- {{ args }}
 
 # Lint with clippy across all targets and features
 check:

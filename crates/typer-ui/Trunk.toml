@@ -6,3 +6,8 @@ dist = "dist"
 [serve]
 addresses = ["127.0.0.1"]
 port = 1420
+
+# The document API, from a server started separately (`just serve`, or
+# `cargo run -p typer-server`). Without one, open `/?sample` instead.
+[[proxy]]
+backend = "http://127.0.0.1:3000/api/"

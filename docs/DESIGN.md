@@ -226,12 +226,15 @@ The status line sits at the bottom of the screen and cannot be selected. It has 
   - `[B]` while bold is on, `[I]` while italic is on (`[B][I]` for both).
   - `STRIKE 3_` while a strike command is pending, replaced by `ENTER to strike · ESC to cancel`
     while a large strike is waiting for confirmation.
-- **Document info (right), fades while you type** and returns after a pause: save state
-  (`saved`, `saving…`, `offline — not saved`, `saved as a conflict copy`), page number and word
-  count (struck words and verbatim blocks are not counted). A refused save stays visible until
-  it is dealt with (§4, "Conflict copies").
-  Until there is a backend that saves (M3), the save state reads `not saved`. While paging, the
-  page reads `p.2/5`.
+- **Document info (right), fades while you type** and returns after a pause: the document's
+  name, save state (`saved`, `saving…`, `offline — not saved`, `not saved — <reason>`,
+  `view only`), page number and word count (struck words and verbatim blocks are not counted).
+  Without a server (`?sample`, and the desktop app until M4) the save state reads `not saved`.
+  While paging, the page reads `p.2/5`.
+
+Above the status line, one row holds notices that stay until the page is reloaded: why a
+document is view-only, with a link to take over or write, and where unsaved text went when a
+save was refused (§4, "Conflict copies").
 
 The cursor also reflects the current style: it is drawn bold and/or slanted while bold or italic
 is on, so the mode is visible where you are typing, not only in the status line.
@@ -374,13 +377,18 @@ One place writes a document at a time; any number view it. Typing is permanent, 
 pressed by accident in a second tab, while paging through to look something up, must not
 change the document, and must not lock out the tab that is really writing.
 
-- **Viewing** (`/v/{id}`) is read-only: no input, no saving, nothing a key press can change.
-  It needs no permission and gets in nobody's way. It picks up new saves by polling.
+- **Viewing** (`/v/{id}`) is read-only: no input and no cursor, nothing a key press can change
+  (← and → still page). It needs no permission and gets in nobody's way. It picks up new saves
+  by polling every 5 seconds, staying on the page being looked at if it still exists.
 - **Writing** (`/d/{id}`) needs the document's *lease*. Opening a document claims it; every
-  save and a periodic renewal keep it. While another tab, window or device holds it, the
-  document opens view-only, with "being written elsewhere — view only · take over".
-- **Taking over** moves the lease. The tab that had it finds out at its next save or renewal
-  and drops to view mode, keeping any unsaved text as a conflict copy.
+  save and a renewal every 20 seconds keep it. While another tab, window or device holds it,
+  the document opens view-only, with "being written elsewhere — view only · take over". A tab
+  keeps its lease token in `sessionStorage`, so reloading it claims its own lease back.
+- **Taking over** is a link, never a key, so a stray key press in a viewing tab can't do it. It
+  moves the lease (`/d/{id}?take_over`). The tab that had it finds out at its next save or
+  renewal and drops to view mode, keeping any unsaved text as a conflict copy.
+- A writing tab with nothing unsaved picks up a version saved elsewhere (another editor, say)
+  at its next renewal, and carries on from it.
 - **A lease lapses, but isn't released.** After 60 seconds without a save or renewal (a closed
   laptop, a lost connection) anyone may claim it without taking over. Until someone does, its
   holder carries on with the same token, so a laptop that slept while nobody touched the
@@ -392,8 +400,13 @@ change the document, and must not lock out the tab that is really writing.
   saves against the version it last saved: if someone else wrote meanwhile, the save is refused
   as a conflict. Neither check alone is enough: the lease can't see another editor, and the
   version alone would let a stray key press in a second tab lock out the first.
-- While offline, writing carries on and the status line reads `offline — not saved`; the tab
-  keeps unsaved text in browser storage so a closed tab or a flat battery doesn't lose it.
+- While offline, writing carries on and the status line reads `offline — not saved`; saving is
+  retried at each renewal and when the browser comes back online. The tab keeps unsaved text
+  in `localStorage`, with the version it carries on from, so a closed tab or a flat battery
+  doesn't lose it. It is written at each autosave pause and when the page is hidden or closed,
+  never on every key (which would cost a pass over the document). Opening the document again
+  resumes that text if it carries on from the stored version and the tab gets the lease, and
+  otherwise saves it as a conflict copy. Closing a tab with changes not yet saved asks first.
 
 ### Conflict copies
 
@@ -546,8 +559,11 @@ Cheap to add now, so accounts can come later without restructuring:
 - **Later:** a terminal version (ratatui over typer-core) and mobile (Tauri 2).
 
 Opening documents: on desktop, a command-line argument or a native file picker; on the server,
-a minimal terminal-styled document list. Both can import a Markdown file as a new document and
-export a document as Markdown.
+a minimal terminal-styled document list at `/`, most recently changed first, each with a link
+to view it, and a line to name a new document. Both can import a Markdown file as a new
+document and export a document as Markdown. On the server every page is its own URL (`/`,
+`/d/{id}`, `/v/{id}`), and moving between them is a full page load, so each page starts from
+what the server has.
 
 ## 7. Future options
 

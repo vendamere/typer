@@ -9,9 +9,10 @@ correction is a permanent strike-through (with two narrow exceptions, below). It
 that ships as a self-hosted web app (Axum) and a macOS desktop app (Tauri 2).
 
 M0 (workspace and tooling) and M1 (typer-core) are done. M2 (typer-ui) is implemented and is
-waiting on the rest of its manual checklist (`docs/M2-CHECKLIST.md`). M3 is in progress: typer-store
-and typer-server's API for `.typer` documents are done; the UI's `HttpBackend` and the Markdown
-endpoints are not. The desktop app is still a skeleton.
+waiting on the rest of its manual checklist (`docs/M2-CHECKLIST.md`). M3 (typer-store,
+typer-server and the UI's `HttpBackend`, for `.typer` documents) is implemented and is waiting
+on its manual checklist (`docs/M3-CHECKLIST.md`); its Markdown endpoints are deferred. The
+desktop app is still a skeleton.
 Two documents define the project. Read them before making changes:
 
 - `docs/DESIGN.md`: behaviour, storage format and architecture. This is the source of truth.
@@ -29,9 +30,11 @@ rust-analyzer), and direnv loads it through `.envrc`. Run commands inside the de
 Project commands are recipes in the `justfile`, not devshell commands, so they also work
 without Nix. Add new project commands there.
 
-- `just web`: `trunk serve` in `crates/typer-ui`, on http://127.0.0.1:1420. Add `?sample` to
-  the URL for a long document with verbatim content.
-- `just test-ui`: typer-ui's DOM tests (`crates/typer-ui/tests/dom.rs`) in headless Chrome. The
+- `just web`: `trunk serve` in `crates/typer-ui`, on http://127.0.0.1:1420. It passes `/api`
+  through to a server on port 3000 (`cargo run -p typer-server`). Add `?sample` to the URL for a
+  long document with verbatim content and no server.
+- `just test-ui`: typer-ui's DOM tests (`crates/typer-ui/tests/dom.rs` for the writing screen,
+  `document.rs` for autosave, leases and viewing against `MemoryBackend`) in headless Chrome. The
   flake provides Chrome and chromedriver as a matching pair; `just test` doesn't run these.
 - `just serve`: runs `trunk build`, then `cargo run -p typer-server`, on http://127.0.0.1:3000.
   The server serves `crates/typer-ui/dist`; `TYPER_ADDR` and `TYPER_UI_DIR` override the address

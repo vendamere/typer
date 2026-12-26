@@ -4449,6 +4449,8 @@ dependencies = [
  "console_error_panic_hook",
  "js-sys",
  "leptos",
+ "serde",
+ "serde_json",
  "typer-core",
  "wasm-bindgen",
  "wasm-bindgen-futures",

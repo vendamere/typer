@@ -7,6 +7,7 @@ use leptos::task::tick;
 use typer_core::{Document, Pos, Range, format};
 use typer_ui::Writer;
 use typer_ui::selection::{Selected, selected};
+use typer_ui::session::{COLUMNS, LINES_PER_PAGE, Session};
 use wasm_bindgen::JsCast;
 use wasm_bindgen_test::{wasm_bindgen_test, wasm_bindgen_test_configure};
 use web_sys::{
@@ -40,7 +41,10 @@ impl Screen {
         let doc: Document = format::parse(&format!("{}\n{body}", format::HEADER)).unwrap();
         let root: HtmlElement = document().create_element("div").unwrap().unchecked_into();
         document().body().unwrap().append_child(&root).unwrap();
-        let handle = leptos::mount::mount_to(root.clone(), move || view! { <Writer doc=doc /> });
+        let handle = leptos::mount::mount_to(root.clone(), move || {
+            let session = RwSignal::new(Session::new(doc, COLUMNS, LINES_PER_PAGE));
+            view! { <Writer session=session /> }
+        });
         let screen = Screen {
             root,
             mounted: Some(Box::new(handle)),
