@@ -1,4 +1,5 @@
-//! Where documents come from and go to: the server (`HttpBackend`), or memory.
+//! Where documents come from and go to: the server (`HttpBackend`), the desktop app
+//! (`TauriBackend`), or memory.
 
 use std::{
     cell::RefCell,
@@ -51,6 +52,19 @@ pub enum BackendError {
 }
 
 impl BackendError {
+    /// The error a server or the desktop app reports as `code`, with its `message`.
+    pub(crate) fn from_code(code: &str, message: String) -> BackendError {
+        match code {
+            "not_found" => BackendError::NotFound,
+            "invalid_id" => BackendError::InvalidName(message),
+            "already_exists" => BackendError::AlreadyExists,
+            "leased" => BackendError::Leased,
+            "lease_lost" => BackendError::LeaseLost,
+            "conflict" => BackendError::Conflict,
+            _ => BackendError::Rejected(message),
+        }
+    }
+
     pub fn message(&self) -> String {
         match self {
             BackendError::Offline => "can't reach the server".into(),
@@ -104,6 +118,16 @@ pub trait Backend: Clone + 'static {
 
     /// Gives up a lease, without waiting: it is sent as the page closes.
     fn release(&self, id: &str, lease: &str);
+
+    /// What browser storage keeps a document's unsaved text and lease under. It has to tell
+    /// apart documents with the same name in different places.
+    fn storage_key(&self, id: &str) -> String {
+        id.to_owned()
+    }
+
+    /// Answers a `typer-flush` event: everything is saved, or why it isn't. Only the desktop
+    /// app sends one, before it closes a window or exports its document.
+    fn flushed(&self, _result: Result<(), String>) {}
 }
 
 /// Keeps documents in memory, with versions and leases that behave like the server's (except
@@ -118,6 +142,7 @@ struct Memory {
     docs: BTreeMap<String, Stored>,
     leases: HashMap<String, String>,
     counter: u64,
+    flushed: Vec<Result<(), String>>,
 }
 
 #[derive(Clone, Debug)]
@@ -167,6 +192,11 @@ impl MemoryBackend {
     /// Changes a document as another editor would, giving it a new version.
     pub fn edit(&self, id: &str, text: &str) {
         self.inner.borrow_mut().store(id, text);
+    }
+
+    /// The answers to `typer-flush` so far.
+    pub fn flushes(&self) -> Vec<Result<(), String>> {
+        self.inner.borrow().flushed.clone()
     }
 
     /// The names of every document.
@@ -269,6 +299,10 @@ impl Backend for MemoryBackend {
         if memory.leases.get(id).map(String::as_str) == Some(lease) {
             memory.leases.remove(id);
         }
+    }
+
+    fn flushed(&self, result: Result<(), String>) {
+        self.inner.borrow_mut().flushed.push(result);
     }
 }
 

@@ -70,12 +70,15 @@ and change the file in another editor and confirm unsaved text becomes a conflic
 
 - Tauri 2 app wrapping typer-ui, with Tauri commands backed by `FsStore`.
 - `TauriBackend` in the UI.
-- Open a document from a command-line argument or a native file picker.
+- The document list over a library folder (`~/Documents/typer`), and a window per document.
+- Open a document from a command-line argument, a native file picker or Finder, and edit it in
+  place wherever it is.
+- Save before closing a window or quitting.
 - Import a Markdown file and export a document as Markdown via native file dialogs.
 - Bundled font, so the app works offline.
 
 **Verify:** `cargo tauri dev` runs; `cargo tauri build` produces a `.app` that opens and saves a
-`.typer` file, and imports and exports Markdown.
+`.typer` file, and imports and exports Markdown; then [the manual checklist](M4-CHECKLIST.md).
 
 ## M5 — Configuration and polish (completes v1)
 

@@ -344,14 +344,13 @@ impl IntoResponse for ApiError {
             ApiError::NotFound(message) => (StatusCode::NOT_FOUND, "not_found", (*message).into()),
             ApiError::Store(StoreError::Io(error)) => internal(error),
             ApiError::Store(error) => {
-                let (status, code) = match error {
-                    StoreError::NotFound => (StatusCode::NOT_FOUND, "not_found"),
-                    StoreError::AlreadyExists => (StatusCode::CONFLICT, "already_exists"),
-                    StoreError::Conflict { .. } => (StatusCode::CONFLICT, "conflict"),
-                    StoreError::NotText => (StatusCode::UNPROCESSABLE_ENTITY, "not_text"),
+                let status = match error {
+                    StoreError::NotFound => StatusCode::NOT_FOUND,
+                    StoreError::AlreadyExists | StoreError::Conflict { .. } => StatusCode::CONFLICT,
+                    StoreError::NotText => StatusCode::UNPROCESSABLE_ENTITY,
                     StoreError::Io(_) => unreachable!("handled above"),
                 };
-                (status, code, error.to_string())
+                (status, error.code(), error.to_string())
             }
             ApiError::PreconditionRequired => (
                 StatusCode::PRECONDITION_REQUIRED,

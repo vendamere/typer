@@ -10,18 +10,25 @@ use crate::route;
 #[component]
 pub fn DocumentList<B: Backend>(backend: B) -> impl IntoView {
     let docs = RwSignal::new(None::<Result<Vec<DocInfo>, String>>);
-    {
+    let refresh = {
         let backend = backend.clone();
-        spawn_local(async move {
-            let result = backend.list().await.map_err(|e| e.message());
-            if !docs.is_disposed() {
-                docs.set(Some(result.map(|mut list| {
-                    list.sort_by(|a, b| b.modified.total_cmp(&a.modified));
-                    list
-                })));
-            }
-        });
-    }
+        move || {
+            let backend = backend.clone();
+            spawn_local(async move {
+                let result = backend.list().await.map_err(|e| e.message());
+                if !docs.is_disposed() {
+                    docs.set(Some(result.map(|mut list| {
+                        list.sort_by(|a, b| b.modified.total_cmp(&a.modified));
+                        list
+                    })));
+                }
+            });
+        }
+    };
+    refresh();
+    // The desktop app's list stays open beside the documents.
+    let focus = window_event_listener(ev::focus, move |_| refresh());
+    on_cleanup(move || focus.remove());
 
     let name = RwSignal::new(String::new());
     let error = RwSignal::new(None::<String>);
@@ -35,6 +42,9 @@ pub fn DocumentList<B: Backend>(backend: B) -> impl IntoView {
         spawn_local(async move {
             match backend.create(&id, None).await {
                 Ok(_) => {
+                    // The desktop app opens the document in its own window and keeps this page.
+                    name.set(String::new());
+                    error.set(None);
                     let _ = window().location().assign(&route::write_url(&id));
                 }
                 Err(e) => error.set(Some(e.message())),

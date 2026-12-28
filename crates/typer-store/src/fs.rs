@@ -1,7 +1,8 @@
-//! `FsStore`: documents as `.typer` files under `<root>/<user>/<id>.typer`.
+//! `FsStore`: documents as `.typer` files under `<root>/<user>/<id>.typer`, or directly in one
+//! folder (`FsStore::folder`).
 
 use std::{
-    fs::{self, File, OpenOptions, Permissions},
+    fs::{self, File, OpenOptions},
     io::{self, Read, Write},
     path::{Path, PathBuf},
     process,
@@ -25,6 +26,8 @@ use crate::{DocId, DocSummary, DocumentStore, Loaded, StoreError, UserId, Versio
 #[derive(Debug)]
 pub struct FsStore {
     root: PathBuf,
+    /// Files are directly in `root`, whoever the user is.
+    flat: bool,
     write_lock: Mutex<()>,
 }
 
@@ -32,12 +35,26 @@ impl FsStore {
     pub fn new(root: impl Into<PathBuf>) -> FsStore {
         FsStore {
             root: root.into(),
+            flat: false,
             write_lock: Mutex::new(()),
         }
     }
 
+    /// A store of the documents directly in `folder`, for one person's own files (the desktop
+    /// app). Every user sees the same documents.
+    pub fn folder(folder: impl Into<PathBuf>) -> FsStore {
+        FsStore {
+            flat: true,
+            ..FsStore::new(folder)
+        }
+    }
+
     fn user_dir(&self, user: &UserId) -> PathBuf {
-        self.root.join(user.as_str())
+        if self.flat {
+            self.root.clone()
+        } else {
+            self.root.join(user.as_str())
+        }
     }
 
     fn path(&self, user: &UserId, id: &DocId) -> PathBuf {
@@ -118,8 +135,6 @@ impl DocumentStore for FsStore {
         let mut file = File::open(&target)?;
         let mut current = Vec::new();
         file.read_to_end(&mut current)?;
-        let permissions = file.metadata()?.permissions();
-        drop(file);
         let current_version = Version::of(&current);
         if current_version != *expected {
             return Err(StoreError::Conflict {
@@ -129,7 +144,7 @@ impl DocumentStore for FsStore {
         if current == text.as_bytes() {
             return Ok(current_version);
         }
-        write_atomically(&target, text.as_bytes(), Some(permissions))?;
+        write_atomically(&target, text.as_bytes(), Some(&file))?;
         Ok(Version::of(text.as_bytes()))
     }
 }
@@ -138,12 +153,9 @@ impl DocumentStore for FsStore {
 static TEMP_COUNTER: AtomicU64 = AtomicU64::new(0);
 
 /// Writes `bytes` to a hidden temporary file beside `target`, flushes it to disk and renames it
-/// over `target`, then flushes the directory so the rename survives a crash.
-fn write_atomically(
-    target: &Path,
-    bytes: &[u8],
-    permissions: Option<Permissions>,
-) -> io::Result<()> {
+/// over `target`, then flushes the directory so the rename survives a crash. The new file keeps
+/// the permissions, and on macOS the Finder tags and the like, of the one it `replaces`.
+fn write_atomically(target: &Path, bytes: &[u8], replaces: Option<&File>) -> io::Result<()> {
     let dir = target
         .parent()
         .expect("a document's path has a parent directory");
@@ -162,8 +174,9 @@ fn write_atomically(
             .create_new(true)
             .open(&temp)?;
         file.write_all(bytes)?;
-        if let Some(permissions) = permissions {
-            file.set_permissions(permissions)?;
+        if let Some(old) = replaces {
+            file.set_permissions(old.metadata()?.permissions())?;
+            copy_attributes(old, &file);
         }
         file.sync_all()?;
         drop(file);
@@ -176,6 +189,34 @@ fn write_atomically(
     }
     result
 }
+
+/// Copies what else belongs to a file rather than its content: the creation date, extended
+/// attributes (Finder tags and comments) and access control list. Not every filesystem has
+/// them, and failing to copy them is no reason not to save.
+#[cfg(target_os = "macos")]
+fn copy_attributes(from: &File, to: &File) {
+    use std::{
+        fs::FileTimes,
+        os::{fd::AsRawFd, macos::fs::FileTimesExt},
+        ptr,
+    };
+
+    if let Ok(created) = from.metadata().and_then(|metadata| metadata.created()) {
+        let _ = to.set_times(FileTimes::new().set_created(created));
+    }
+    // SAFETY: both descriptors are open for the whole call, and the state may be null.
+    unsafe {
+        libc::fcopyfile(
+            from.as_raw_fd(),
+            to.as_raw_fd(),
+            ptr::null_mut(),
+            libc::COPYFILE_ACL | libc::COPYFILE_XATTR,
+        );
+    }
+}
+
+#[cfg(not(target_os = "macos"))]
+fn copy_attributes(_from: &File, _to: &File) {}
 
 #[cfg(unix)]
 fn sync_dir(dir: &Path) -> io::Result<()> {
@@ -238,6 +279,15 @@ mod tests {
         assert_eq!(loaded.text, format::serialize(&doc("Hello")));
         assert_eq!(loaded.version, version);
         assert_eq!(files(&store), ["draft.typer"]);
+    }
+
+    #[test]
+    fn a_folder_store_keeps_files_directly_in_the_folder() {
+        let dir = tempfile::tempdir().unwrap();
+        let store = FsStore::folder(dir.path());
+        store.create(&user(), &id("draft"), &doc("Hello")).unwrap();
+        assert!(dir.path().join("draft.typer").is_file());
+        assert_eq!(store.list(&user()).unwrap()[0].id, id("draft"));
     }
 
     #[test]
@@ -408,10 +458,48 @@ mod tests {
         assert_eq!(files(&store), ["linked.typer"]);
     }
 
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn saving_keeps_tags_access_and_the_creation_date() {
+        use std::{
+            fs::FileTimes,
+            os::macos::fs::FileTimesExt,
+            process::Command,
+            time::{Duration, SystemTime},
+        };
+
+        const TAGS: &str = "com.apple.metadata:_kMDItemUserTags";
+        let (_dir, store) = store();
+        let v1 = store.create(&user(), &id("draft"), &doc("one")).unwrap();
+        let path = store.path(&user(), &id("draft"));
+        let run = |program: &str, args: &[&str]| {
+            let output = Command::new(program).args(args).arg(&path).output();
+            let output = output.unwrap();
+            assert!(output.status.success(), "{program}: {output:?}");
+            String::from_utf8(output.stdout).unwrap()
+        };
+        run("/usr/bin/xattr", &["-w", TAGS, "red"]);
+        run("/bin/chmod", &["+a", "everyone allow read"]);
+        let created = SystemTime::UNIX_EPOCH + Duration::from_secs(1_000_000_000);
+        File::open(&path)
+            .unwrap()
+            .set_times(FileTimes::new().set_created(created))
+            .unwrap();
+
+        store.save(&user(), &id("draft"), &doc("two"), &v1).unwrap();
+        assert!(text(&store, "draft").contains("two"));
+        assert_eq!(run("/usr/bin/xattr", &["-p", TAGS]).trim(), "red");
+        assert!(run("/bin/ls", &["-le"]).contains("everyone allow read"));
+        let metadata = fs::metadata(&path).unwrap();
+        assert_eq!(metadata.created().unwrap(), created);
+        let age = metadata.modified().unwrap().elapsed().unwrap_or_default();
+        assert!(age < Duration::from_secs(60), "modified just now");
+    }
+
     #[cfg(unix)]
     #[test]
     fn saving_keeps_the_file_permissions() {
-        use std::os::unix::fs::PermissionsExt;
+        use std::{fs::Permissions, os::unix::fs::PermissionsExt};
 
         let (_dir, store) = store();
         let v1 = store.create(&user(), &id("draft"), &doc("one")).unwrap();

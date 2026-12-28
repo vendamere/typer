@@ -33,7 +33,7 @@ pub fn App<B: Backend>(backend: B) -> impl IntoView {
     }
 }
 
-/// One document in memory, with nothing saved: `?sample`, and the desktop app until M4.
+/// One document in memory, with nothing saved (`?sample`).
 #[component]
 pub fn Standalone(doc: Document) -> impl IntoView {
     let session = RwSignal::new(Session::new(doc, COLUMNS, LINES_PER_PAGE));

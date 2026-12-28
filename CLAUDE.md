@@ -11,8 +11,8 @@ that ships as a self-hosted web app (Axum) and a macOS desktop app (Tauri 2).
 M0 (workspace and tooling) and M1 (typer-core) are done. M2 (typer-ui) is implemented and is
 waiting on the rest of its manual checklist (`docs/M2-CHECKLIST.md`). M3 (typer-store,
 typer-server and the UI's `HttpBackend`, for `.typer` documents) is implemented and is waiting
-on its manual checklist (`docs/M3-CHECKLIST.md`); its Markdown endpoints are deferred. The
-desktop app is still a skeleton.
+on its manual checklist (`docs/M3-CHECKLIST.md`); its Markdown endpoints are deferred. M4 (the
+desktop app) is implemented and is waiting on its manual checklist (`docs/M4-CHECKLIST.md`).
 Two documents define the project. Read them before making changes:
 
 - `docs/DESIGN.md`: behaviour, storage format and architecture. This is the source of truth.
@@ -41,7 +41,8 @@ without Nix. Add new project commands there.
   and the bundle directory, and `TYPER_DATA_DIR` where documents are stored (default
   `$XDG_DATA_HOME/typer`, i.e. `~/.local/share/typer`).
 - `just desktop`: `cargo tauri dev` in `apps/typer-desktop`. Tauri starts `trunk serve` itself
-  and loads the UI from port 1420.
+  and loads the UI from port 1420. Set `TYPER_DATA_DIR` to keep test documents out of
+  `~/Documents/typer`. `cargo tauri build` there makes `target/release/bundle/macos/typer.app`.
 - `just check`: `cargo clippy --all-targets --all-features`
 - `just fmt`: `cargo fmt --all`
 - `just ci`: everything CI runs: `cargo fmt --check`, clippy with `-D warnings` (native, plus
@@ -74,7 +75,8 @@ crates/typer-core     Pure logic: document model, editor state machine, motions,
 crates/typer-store    DocumentStore trait + FsStore (`.typer` files, atomic write via temp+rename, content-hash versions) + in-memory editing Leases
 crates/typer-ui       Leptos CSR app; Backend trait with HttpBackend / TauriBackend (+ in-memory for M2)
 crates/typer-server   Axum: serves UI bundle + JSON API (/api/docs, PUT needs If-Match + Typer-Lease, 409 on conflict)
-apps/typer-desktop    Tauri 2; commands call typer-store directly
+apps/typer-desktop    Tauri 2; commands call typer-store directly. `folders.rs` has the document
+                      logic without Tauri; `windows.rs` maps UI links to windows and saves on close
 ```
 
 Invariants that span crates:
@@ -127,7 +129,11 @@ Invariants that span crates:
   what makes `import(export(import(src))) == import(src)`. Commit any `*.proptest-regressions`
   seeds that a failing run saves.
 - **Multi-user seams.** Every store call takes `(UserId, DocId)`. FsStore lays files out under
-  `<data>/<user>/`, and the Axum auth extractor returns `UserId("default")` for now.
+  `<data>/<user>/`, and the Axum auth extractor returns `UserId("default")` for now. The desktop
+  app uses `FsStore::folder`, one store per folder with files directly in it.
+- **Closing a desktop window goes through `windows::close`**, which has the page save first
+  (`typer-flush` → `flushed`), and quitting through `windows::quit`. Don't add a path that destroys a document's window, or exits,
+  without it, and don't use Tauri's predefined Quit item, which can't wait.
 - **Positions** are `(block index, char offset)`. The `c` motion counts grapheme clusters with
   `unicode-segmentation`.
 
