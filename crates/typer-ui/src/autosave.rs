@@ -4,7 +4,7 @@
 /// What the status line says about saving.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum SaveState {
-    /// Nothing is kept: there is no server (`?sample`, or the desktop app until M4).
+    /// Nothing is kept: there is no backend (`?sample`).
     NotSaved,
     Saved,
     /// There are changes, waiting for a pause or on their way.

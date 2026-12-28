@@ -9,6 +9,7 @@ use std::time::Duration;
 use leptos::{ev, prelude::*, task::spawn_local};
 use typer_core::{Document, format};
 use wasm_bindgen::JsValue;
+use wasm_bindgen_futures::JsFuture;
 
 use crate::autosave::{self, DraftPlan, SaveState, Sync};
 use crate::backend::{Backend, BackendError, Loaded};
@@ -86,6 +87,14 @@ pub fn DocumentPage<B: Backend>(
     let timings = timings.unwrap_or_default();
     let opened = RwSignal::new(None::<Result<Opened, String>>);
     let backend = StoredValue::new_local(backend);
+    // `Page::listen` answers this once the document is open; until then, it is on its way.
+    let will_write = matches!(access, Access::Write { .. });
+    let opening = window_event_listener_untyped("typer-write", move |ev| {
+        if will_write && opened.with_untracked(Option::is_none) {
+            ev.prevent_default();
+        }
+    });
+    on_cleanup(move || opening.remove());
     {
         let (backend, id) = (backend.get_value(), id.clone());
         spawn_local(async move {
@@ -116,14 +125,15 @@ async fn open<B: Backend>(backend: &B, id: &str, access: Access) -> Result<Opene
         BackendError::NotFound => format!("there is no document called “{id}”"),
         error => format!("can't open “{id}”: {}", error.message()),
     };
+    let key = backend.storage_key(id);
     let mut loaded = backend.load(id).await.map_err(failed)?;
     let (lease, viewing) = match access {
         Access::View => (None, Some(Viewing::Chosen)),
         Access::Write { take_over } => {
-            let held = storage::lease(id);
+            let held = storage::lease(&key);
             match backend.claim(id, held.as_deref(), take_over).await {
                 Ok(claimed) => {
-                    storage::keep_lease(id, &claimed.lease);
+                    storage::keep_lease(&key, &claimed.lease);
                     if claimed.version != loaded.version {
                         // Saved in between. Nobody else can save now, so this is the latest.
                         loaded = backend.load(id).await.map_err(failed)?;
@@ -149,7 +159,7 @@ async fn open<B: Backend>(backend: &B, id: &str, access: Access) -> Result<Opene
     // Text this browser kept because it couldn't be saved.
     let mut resumed = None;
     let mut notice = None;
-    if let Some(draft) = storage::draft(id) {
+    if let Some(draft) = storage::draft(&key) {
         let plan = autosave::draft_plan(
             &draft.base,
             &draft.text,
@@ -158,7 +168,7 @@ async fn open<B: Backend>(backend: &B, id: &str, access: Access) -> Result<Opene
             lease.is_some(),
         );
         match plan {
-            DraftPlan::Discard => storage::clear_draft(id),
+            DraftPlan::Discard => storage::clear_draft(&key),
             DraftPlan::Resume => match format::parse(&draft.text) {
                 Ok(doc) => {
                     resumed = Some(doc);
@@ -189,24 +199,39 @@ async fn open<B: Backend>(backend: &B, id: &str, access: Access) -> Result<Opene
 /// Saves text that couldn't be saved over the document as a new one, and says where it went.
 /// The text stays in browser storage until a copy is made.
 async fn save_copy<B: Backend>(backend: &B, id: &str, text: &str) -> String {
-    let stamp = stamp();
+    let (key, stamp) = (backend.storage_key(id), stamp());
     for n in 1..=20 {
         let name = autosave::conflict_name(id, &stamp, n);
         match backend.create(&name, Some(text)).await {
             Ok(_) => {
-                storage::clear_draft(id);
+                storage::clear_draft(&key);
                 return format!("your unsaved text is in “{name}”");
             }
             Err(BackendError::AlreadyExists) => continue,
             Err(error) => {
                 return format!(
-                    "couldn't save your text as a copy ({}); it is kept in this browser",
+                    "couldn't save your text as a copy ({}); it is kept for when you open the document again",
                     error.message()
                 );
             }
         }
     }
-    "couldn't name a copy of your text; it is kept in this browser".to_owned()
+    "couldn't name a copy of your text; it is kept for when you open the document again".to_owned()
+}
+
+/// How often a flush looks whether the save it waits for has finished.
+const FLUSH_CHECK: Duration = Duration::from_millis(20);
+
+async fn sleep(duration: Duration) {
+    let promise = js_sys::Promise::new(&mut |resolve, _| {
+        set_timeout(
+            move || {
+                let _ = resolve.call0(&JsValue::NULL);
+            },
+            duration,
+        );
+    });
+    let _ = JsFuture::from(promise).await;
 }
 
 /// The local time as `YYYY-MM-DD HH.MM`, for a conflict copy's name (names can't hold `:`).
@@ -223,6 +248,8 @@ struct Page<B: 'static> {
     lease: StoredValue<Option<String>>,
     viewing: RwSignal<Option<Viewing>>,
     notice: RwSignal<Option<String>>,
+    /// Unsaved text is on its way to a conflict copy.
+    copying: StoredValue<bool>,
     autosave: StoredValue<Option<TimeoutHandle>>,
     timings: Timings,
 }
@@ -247,6 +274,11 @@ impl<B: Backend> Page<B> {
 
     fn revision(self) -> u64 {
         self.session.with_untracked(Session::revision)
+    }
+
+    fn storage_key(self) -> String {
+        self.backend
+            .with_value(|b| self.id.with_value(|id| b.storage_key(id)))
     }
 
     fn dirty(self) -> bool {
@@ -284,7 +316,7 @@ impl<B: Backend> Page<B> {
     fn keep_draft(self) {
         if self.writing() && self.dirty() {
             self.sync.with_untracked(|s| {
-                storage::keep_draft(&self.id.get_value(), s.version(), &self.text());
+                storage::keep_draft(&self.storage_key(), s.version(), &self.text());
             });
         }
     }
@@ -303,7 +335,7 @@ impl<B: Backend> Page<B> {
         let (id, text) = (self.id.get_value(), self.text());
         // Serializing the document costs a pass over it, so this happens once per save, not
         // once per key.
-        storage::keep_draft(&id, &base, &text);
+        storage::keep_draft(&self.storage_key(), &base, &text);
         let backend = self.backend.get_value();
         spawn_local(async move {
             let result = backend.save(&id, &lease, &base, &text).await;
@@ -315,7 +347,6 @@ impl<B: Backend> Page<B> {
     }
 
     fn saved(self, result: Result<String, BackendError>) {
-        let id = self.id.get_value();
         match result {
             Ok(version) => {
                 self.sync.update(|s| s.succeeded(version));
@@ -324,7 +355,7 @@ impl<B: Backend> Page<B> {
                     self.keep_draft();
                     self.changed();
                 } else {
-                    storage::clear_draft(&id);
+                    storage::clear_draft(&self.storage_key());
                 }
             }
             Err(BackendError::Offline) => self.sync.update(Sync::went_offline),
@@ -346,7 +377,7 @@ impl<B: Backend> Page<B> {
         let unsaved = self.dirty().then(|| self.text());
         if let Some(text) = &unsaved {
             self.sync
-                .with_untracked(|s| storage::keep_draft(&id, s.version(), text));
+                .with_untracked(|s| storage::keep_draft(&self.storage_key(), s.version(), text));
         }
         self.sync.update(Sync::stop);
         if why == Viewing::Changed
@@ -356,18 +387,58 @@ impl<B: Backend> Page<B> {
         }
         self.lease.set_value(None);
         self.viewing.set(Some(why));
+        self.copying.set_value(unsaved.is_some());
         spawn_local(async move {
             if let Some(text) = unsaved {
                 let notice = save_copy(&backend, &id, &text).await;
                 if self.gone() {
                     return;
                 }
+                self.copying.set_value(false);
                 self.notice.set(Some(notice));
             }
             if why != Viewing::Deleted {
                 self.reload().await;
             }
         });
+    }
+
+    /// Saves everything now and waits for it, for a window about to close. If the text can't be
+    /// saved over the document, says where it is instead.
+    async fn flush(self) -> Result<(), String> {
+        // If it stops writing during this, its text was refused.
+        let refusable = self.writing() || self.copying.get_value();
+        let mut tried = false;
+        while !self.gone() {
+            if self.copying.get_value() || self.sync.with_untracked(Sync::is_busy) {
+                sleep(FLUSH_CHECK).await;
+            } else if !self.writing() {
+                return match self.notice.get_untracked() {
+                    Some(notice) if refusable => Err(notice),
+                    _ => Ok(()),
+                };
+            } else if !self.dirty() {
+                return Ok(());
+            } else if tried && let Some(problem) = self.problem() {
+                return Err(format!(
+                    "{problem}. The text is kept for when you open the document again."
+                ));
+            } else {
+                // Again if something was typed during the last save.
+                tried = true;
+                self.save_now();
+            }
+        }
+        Ok(())
+    }
+
+    /// Why the last save failed, if it did.
+    fn problem(self) -> Option<String> {
+        let revision = self.revision();
+        match self.sync.with_untracked(|s| s.state(revision)) {
+            state @ (SaveState::Offline | SaveState::Failed(_)) => Some(state.label()),
+            _ => None,
+        }
     }
 
     async fn reload(self) {
@@ -465,6 +536,20 @@ impl<B: Backend> Page<B> {
                     self.poll();
                 }
             }),
+            // The desktop app is about to close this window, or export its document. Handling
+            // the event tells it to wait for the answer.
+            window_event_listener_untyped("typer-flush", move |ev| {
+                ev.prevent_default();
+                let backend = self.backend.get_value();
+                spawn_local(async move { backend.flushed(self.flush().await) });
+            }),
+            // The desktop app was asked to open this document again. Unless the event is handled,
+            // it opens it afresh here, to write.
+            window_event_listener_untyped("typer-write", move |ev| {
+                if self.writing() || self.copying.get_value() {
+                    ev.prevent_default();
+                }
+            }),
             window_event_listener(ev::online, move |_| self.heartbeat()),
             window_event_listener_untyped("pageshow", move |_| self.heartbeat()),
             window_event_listener_untyped("pagehide", move |_| {
@@ -520,6 +605,7 @@ fn Open<B: Backend>(
         lease: StoredValue::new(opened.lease),
         viewing: RwSignal::new(opened.viewing),
         notice: RwSignal::new(opened.notice),
+        copying: StoredValue::new(false),
         autosave: StoredValue::new(None),
         timings,
     };

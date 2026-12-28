@@ -18,9 +18,11 @@ pub mod selection;
 pub mod session;
 mod status;
 mod storage;
+mod tauri;
 mod writer;
 
 pub use app::{App, Standalone};
 pub use document::{Access, DocumentPage, Timings};
 pub use http::HttpBackend;
+pub use tauri::TauriBackend;
 pub use writer::Writer;

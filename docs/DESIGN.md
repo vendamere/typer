@@ -229,7 +229,7 @@ The status line sits at the bottom of the screen and cannot be selected. It has 
 - **Document info (right), fades while you type** and returns after a pause: the document's
   name, save state (`saved`, `saving…`, `offline — not saved`, `not saved — <reason>`,
   `view only`), page number and word count (struck words and verbatim blocks are not counted).
-  Without a server (`?sample`, and the desktop app until M4) the save state reads `not saved`.
+  With nothing to save to (`?sample`) the save state reads `not saved`.
   While paging, the page reads `p.2/5`.
 
 Above the status line, one row holds notices that stay until the page is reloaded: why a
@@ -369,7 +369,8 @@ losses.
 - A save is rejected if it doesn't parse, so the store never writes a broken file. A file that
   doesn't parse (hand-edited, or not a typer file at all) is still listed and can be fetched;
   whoever opens it reports the error. A save through a symlink writes next to its target and
-  keeps the link and the file's permissions.
+  keeps the link. A save keeps the file's permissions and, on macOS, its Finder tags and
+  comments, access control list and creation date.
 
 ### Writing and viewing
 
@@ -422,6 +423,14 @@ editors: `<data>/<user>/<id>.typer`. An id can't be empty, start with a dot, sta
 whitespace, or contain `/`, `\`, `:` or a control character, and is at most 200 bytes.
 Temporary files are hidden (`.<name>.<pid>-<n>.tmp`) and never listed. The server's data
 directory is `TYPER_DATA_DIR`, defaulting to `$XDG_DATA_HOME/typer` (`~/.local/share/typer`).
+
+The desktop app keeps its library directly in `~/Documents/typer`, without a folder per user.
+With `TYPER_DATA_DIR` set it uses `<data>/default` instead, the same folder as a server with
+that setting. It also opens a `.typer` file from any other folder and edits it in place: each
+folder is a store of its own, so a conflict copy is saved beside the original. Links are
+followed first, so a file is one document however it is reached. Leases are kept in each
+program's memory, so they don't stop the app and a server writing one document at once; the
+version check still does, and the later save becomes a conflict copy.
 
 ## 5. Architecture
 
@@ -528,13 +537,39 @@ serves the UI bundle, with `index.html` for the UI's routes `/d/{id}` (writing) 
 (viewing, read-only). Until there are accounts it should only listen on loopback; it warns when
 it doesn't.
 
+### Desktop app
+
+- `TauriBackend` calls Tauri commands that mirror the server API, with the same error codes, so
+  autosave, leases, viewing and conflict copies are the web app's own code.
+- The document list and each open document have a window each. The UI navigates with the same
+  links as on the web; the app intercepts them, and one that leads to another document (or to the
+  list) opens that window, or brings it forward if it is open. If that window can't write its
+  document (it is view-only, or the document was deleted and made again) and it was opened to
+  write, it opens the document afresh: the app sends a `typer-write` event, which a page that can
+  write handles. The app knows which folder each
+  window's documents are in, so the UI still names a document by its id alone. Unsaved text in
+  `localStorage` is kept under the folder and the id.
+- **Closing a window or quitting saves first.** The app sends the page a `typer-flush` event and
+  waits for its `flushed` command. If the text can't be saved, it says why and asks whether to
+  close anyway. When quitting, no saved document closes until every other is saved or given up;
+  then each is saved once more as it closes, since text can be typed in one window while another
+  saves or asks. Quit is typer's own menu item for this reason. Quitting from the Dock, logging out and shutting down
+  can't be held up this way (the windowing library doesn't pass the question on), so they can
+  lose what was typed in the last couple of seconds before the autosave.
+- When a window goes, the app gives up its lease, whether or not its page did.
+- The menu bar has Documents, Open, Import Markdown, Export as Markdown and Close. Edit has only
+  Copy, so the system's Undo, Paste and Select All aren't there at all. An export saves first,
+  then writes the stored document. An import makes a new document in the library, named after
+  the file; a byte order mark at the start of the file is dropped.
+- A second launch (`typer file.typer` in a terminal) hands its files to the app already running.
+
 ### Multi-user seams
 
 Cheap to add now, so accounts can come later without restructuring:
 
 - A `UserId` newtype; every store call takes `(UserId, DocId)`.
 - An Axum auth extractor that currently always returns `UserId("default")`.
-- FsStore lays files out under `<data>/<user>/`.
+- FsStore lays files out under `<data>/<user>/` (or, for the desktop app, directly in a folder).
 - Future storage connectors (Google Docs, etc.) implement `DocumentStore`.
 
 ### Configuration
@@ -558,10 +593,11 @@ Cheap to add now, so accounts can come later without restructuring:
 - **Next:** Linux and Windows desktop via Tauri.
 - **Later:** a terminal version (ratatui over typer-core) and mobile (Tauri 2).
 
-Opening documents: on desktop, a command-line argument or a native file picker; on the server,
+Opening documents: on desktop, the document list, a command-line argument, a native file picker
+or Finder (typer registers the `.typer` file type); on the server,
 a minimal terminal-styled document list at `/`, most recently changed first, each with a link
-to view it, and a line to name a new document. Both can import a Markdown file as a new
-document and export a document as Markdown. On the server every page is its own URL (`/`,
+to view it, and a line to name a new document. The desktop app can import a Markdown file as a
+new document and export a document as Markdown (on the server this isn't built yet). On the server every page is its own URL (`/`,
 `/d/{id}`, `/v/{id}`), and moving between them is a full page load, so each page starts from
 what the server has.
 

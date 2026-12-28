@@ -443,3 +443,101 @@ fn local_storage() -> web_sys::Storage {
 fn draft_json(base: &str, text: &str) -> String {
     serde_json::json!({ "base": base, "text": text }).to_string()
 }
+
+/// Asks the page to save everything, as the desktop app does before closing a window. Says
+/// whether the page will answer.
+fn flush() -> bool {
+    handled("typer-flush")
+}
+
+/// Sends one of the desktop app's events, and says whether the page handled it.
+fn handled(event: &str) -> bool {
+    let init = web_sys::EventInit::new();
+    init.set_cancelable(true);
+    let event = web_sys::Event::new_with_event_init_dict(event, &init).unwrap();
+    !window().dispatch_event(&event).unwrap()
+}
+
+/// Nothing saves by itself.
+fn never() -> Timings {
+    Timings {
+        autosave: Duration::from_secs(3600),
+        ..timings()
+    }
+}
+
+#[wasm_bindgen_test]
+async fn a_flush_saves_without_waiting_for_a_pause() {
+    let backend = backend("flush", "One");
+    let page = Page::open(
+        &backend,
+        "flush",
+        Access::Write { take_over: false },
+        never(),
+    )
+    .await;
+    page.type_text(" two").await;
+    assert!(flush());
+    page.wait(SETTLE).await;
+    assert_eq!(backend.flushes(), [Ok(())]);
+    assert!(backend.text("flush").unwrap().contains("One two"));
+}
+
+#[wasm_bindgen_test]
+async fn a_flush_with_nothing_unsaved_changes_nothing() {
+    for access in [Access::View, Access::Write { take_over: false }] {
+        let backend = backend("flush-clean", "One");
+        let before = backend.load("flush-clean").await.unwrap();
+        let page = Page::open(&backend, "flush-clean", access, never()).await;
+        assert!(flush());
+        page.wait(SETTLE).await;
+        assert_eq!(backend.flushes(), [Ok(())]);
+        assert_eq!(backend.load("flush-clean").await.unwrap(), before);
+    }
+}
+
+#[wasm_bindgen_test]
+async fn a_refused_flush_says_where_the_text_went() {
+    let backend = backend("flush-conflict", "One");
+    let page = Page::open(
+        &backend,
+        "flush-conflict",
+        Access::Write { take_over: false },
+        never(),
+    )
+    .await;
+    page.type_text(" mine").await;
+    backend.edit("flush-conflict", &format!("{}\nTheirs\n", format::HEADER));
+    // The window loses focus as it closes, so a save is already on its way.
+    let blur = web_sys::Event::new("blur").unwrap();
+    window().dispatch_event(&blur).unwrap();
+    assert!(flush());
+    page.wait(SETTLE).await;
+    let copy = backend
+        .ids()
+        .into_iter()
+        .find(|id| id.contains("(conflict "))
+        .expect("a conflict copy");
+    assert!(backend.text(&copy).unwrap().contains("One mine"));
+    let flushes = backend.flushes();
+    assert_eq!(flushes.len(), 1);
+    assert!(flushes[0].as_ref().unwrap_err().contains(&copy));
+}
+
+/// The desktop app opens a document afresh in its window unless the page can write it.
+#[wasm_bindgen_test]
+async fn only_a_page_that_can_write_says_so() {
+    let write = Access::Write { take_over: false };
+    let backend = backend("again", "One");
+    let page = Page::open(&backend, "again", write, never()).await;
+    assert!(handled("typer-write"));
+    drop(page);
+
+    let page = Page::open(&backend, "again", Access::View, never()).await;
+    assert!(!handled("typer-write"), "view-only");
+    drop(page);
+
+    let page = Page::open(&backend, "nope", write, never()).await;
+    assert!(!handled("typer-write"), "no such document");
+    drop(page);
+}

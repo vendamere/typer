@@ -126,15 +126,7 @@ fn error(status: u16, body: &str) -> BackendError {
     let Ok(ErrorBody { error, message }) = serde_json::from_str(body) else {
         return BackendError::Rejected(format!("server error {status}"));
     };
-    match error.as_str() {
-        "not_found" => BackendError::NotFound,
-        "invalid_id" => BackendError::InvalidName(message),
-        "already_exists" => BackendError::AlreadyExists,
-        "leased" => BackendError::Leased,
-        "lease_lost" => BackendError::LeaseLost,
-        "conflict" => BackendError::Conflict,
-        _ => BackendError::Rejected(message),
-    }
+    BackendError::from_code(&error, message)
 }
 
 fn parse<'a, T: Deserialize<'a>>(body: &'a str) -> Result<T, BackendError> {

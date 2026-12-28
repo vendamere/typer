@@ -200,6 +200,19 @@ pub enum StoreError {
     Io(io::Error),
 }
 
+impl StoreError {
+    /// The code the UI knows this error by (DESIGN.md §5, "Server API").
+    pub fn code(&self) -> &'static str {
+        match self {
+            StoreError::NotFound => "not_found",
+            StoreError::AlreadyExists => "already_exists",
+            StoreError::Conflict { .. } => "conflict",
+            StoreError::NotText => "not_text",
+            StoreError::Io(_) => "internal",
+        }
+    }
+}
+
 impl fmt::Display for StoreError {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
