@@ -35,14 +35,6 @@
           overlays = [
             devshell.overlays.default
             rust-overlay.overlays.default
-            # Pin Claude Code (used by devshell.toml) to the release described
-            # by ./claude-code-manifest.json. To bump, re-fetch it:
-            #   curl -fsSL https://downloads.claude.ai/claude-code-releases/<ver>/manifest.zst.json -o claude-code-manifest.json
-            (final: prev: {
-              claude-code = prev.claude-code.override {
-                manifest = prev.lib.importJSON ./claude-code-manifest.json;
-              };
-            })
           ];
         };
         lib = pkgs.lib;
